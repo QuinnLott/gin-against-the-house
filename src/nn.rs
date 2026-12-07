@@ -638,6 +638,16 @@ impl Mlp {
     /// Loads network architecture and float32 weights from binary format.
     pub fn load<P: AsRef<Path>>(path: P) -> std::io::Result<Self> {
         let mut r = BufReader::new(File::open(path)?);
+        Self::load_reader(&mut r)
+    }
+
+    /// Loads network architecture and float32 weights from an in-memory byte slice (used by WASM).
+    pub fn from_bytes(bytes: &[u8]) -> std::io::Result<Self> {
+        let mut cursor = std::io::Cursor::new(bytes);
+        Self::load_reader(&mut cursor)
+    }
+
+    fn load_reader<R: Read>(r: &mut R) -> std::io::Result<Self> {
         let mut magic = [0u8; 8];
         r.read_exact(&mut magic)?;
         if &magic != b"GINNN001" {

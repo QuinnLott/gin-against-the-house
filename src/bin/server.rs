@@ -329,6 +329,8 @@ fn mime_for(path: &Path) -> &'static str {
         "html" => "text/html; charset=utf-8",
         "svg" => "image/svg+xml",
         "js" => "application/javascript; charset=utf-8",
+        "wasm" => "application/wasm",
+        "bin" => "application/octet-stream",
         "css" => "text/css; charset=utf-8",
         "json" => "application/json; charset=utf-8",
         "png" => "image/png",

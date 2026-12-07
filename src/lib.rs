@@ -1,3 +1,4 @@
+pub mod api;
 pub mod belief;
 pub mod belief_net;
 pub mod cards;
@@ -11,3 +12,5 @@ pub mod legacy_bot;
 pub mod nn;
 pub mod search;
 pub mod value_net;
+#[cfg(target_arch = "wasm32")]
+pub mod wasm;

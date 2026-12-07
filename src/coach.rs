@@ -3,7 +3,9 @@
 //! in parallel across CPU cores, classifies inaccuracies/mistakes/blunders, and produces
 //! concrete Gin Rummy strategic diagnostics.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::thread;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
 
 use crate::belief::{MatchOpponentProfile, PublicInfo};
@@ -413,13 +415,132 @@ fn diagnose_mistake(
     }
 }
 
-/// Analyzes every human decision in a completed hand concurrently across CPU cores.
+fn analyze_one_turn(
+    idx: usize,
+    rec: &DecisionRecord,
+    profile: &MatchOpponentProfile,
+    cfg: &SearchConfig,
+    weights: &ApexWeights,
+) -> MoveReview {
+    let seed = 0xC0AC_BEEF_0000_0001u64
+        ^ ((idx as u64).wrapping_mul(0x9e3779b97f4a7c15))
+        ^ rec.view.hand_mask;
+    let res = search_best_move(&rec.view, profile, cfg, seed);
+    let info = PublicInfo::derive(&rec.view, profile);
+    let best_ev = res.candidates[0].clone();
+    let chosen_ev = res
+        .candidates
+        .iter()
+        .find(|c| c.action == rec.chosen)
+        .cloned()
+        .unwrap_or_else(|| best_ev.clone());
+
+    let raw_win_loss = (best_ev.win_prob - chosen_ev.win_prob).max(0.0) * 100.0;
+    let raw_pts_loss = (best_ev.expected_pts - chosen_ev.expected_pts).max(0.0);
+
+    // Check if missed instant Gin!
+    let missed_gin = matches!(best_ev.action, Action::Disc { c, knock: true } if deadwood_mask(rec.view.hand_mask ^ (1u64 << c)) == 0)
+        && rec.chosen != best_ev.action;
+
+    // Apply tiny noise tolerance so Monte Carlo ties aren't penalized
+    let se_tol = ((best_ev.se_win_prob + chosen_ev.se_win_prob) * 0.45 * 100.0).min(0.65);
+    let eff_win_loss = if rec.chosen == best_ev.action {
+        0.0
+    } else if raw_win_loss <= se_tol && raw_pts_loss < 1.2 && !missed_gin {
+        0.0
+    } else {
+        raw_win_loss
+    };
+    let eff_pts_loss = if eff_win_loss == 0.0 && !missed_gin {
+        0.0
+    } else {
+        raw_pts_loss
+    };
+
+    let severity = if missed_gin || eff_win_loss >= 5.5 || eff_pts_loss >= 7.5 {
+        "blunder"
+    } else if eff_win_loss >= 2.5 || eff_pts_loss >= 3.5 {
+        "mistake"
+    } else if eff_win_loss >= 1.1 || eff_pts_loss >= 1.7 {
+        "inaccuracy"
+    } else if eff_win_loss >= 0.45 {
+        "good"
+    } else {
+        "best"
+    };
+
+    let (category, title, explanation) = if severity == "best" && eff_win_loss == 0.0 {
+        (
+            "optimal".to_string(),
+            "Optimal move".to_string(),
+            "Matched the House engine's optimal line.".to_string(),
+        )
+    } else {
+        diagnose_mistake(
+            &rec.view,
+            &info,
+            rec.chosen,
+            &chosen_ev,
+            &best_ev,
+            res.opp_est_dw,
+            weights,
+        )
+    };
+
+    let top = rec.view.top_pile();
+    let top_alternatives: Vec<(String, f64, f64)> = res
+        .candidates
+        .iter()
+        .take(3)
+        .map(|c| {
+            (
+                format_action(c.action, top, rec.view.hand_mask),
+                (c.win_prob * 1000.0).round() / 10.0,
+                (c.expected_pts * 10.0).round() / 10.0,
+            )
+        })
+        .collect();
+
+    MoveReview {
+        turn_num: rec.turn_num,
+        phase: rec.view.phase.as_str().to_string(),
+        hand: rec.view.hand.clone(),
+        top_pile: top,
+        stock_left: rec.view.stock_count,
+        chosen: rec.chosen,
+        best: best_ev.action,
+        chosen_label: format_action(rec.chosen, top, rec.view.hand_mask),
+        best_label: format_action(best_ev.action, top, rec.view.hand_mask),
+        chosen_win_pct: (chosen_ev.win_prob * 1000.0).round() / 10.0,
+        best_win_pct: (best_ev.win_prob * 1000.0).round() / 10.0,
+        win_loss_pct: (eff_win_loss * 10.0).round() / 10.0,
+        chosen_ev_pts: (chosen_ev.expected_pts * 10.0).round() / 10.0,
+        best_ev_pts: (best_ev.expected_pts * 10.0).round() / 10.0,
+        pts_loss: (eff_pts_loss * 10.0).round() / 10.0,
+        severity: severity.to_string(),
+        category,
+        title,
+        explanation,
+        opp_est_dw: (res.opp_est_dw * 10.0).round() / 10.0,
+        undercut_risk_pct: chosen_ev
+            .undercut_prob
+            .or(best_ev.undercut_prob)
+            .map(|u| (u * 1000.0).round() / 10.0),
+        top_alternatives,
+    }
+}
+
+/// Analyzes every human decision in a completed hand concurrently across CPU cores (or sequentially on WASM).
 pub fn analyze_hand(
     records: &[DecisionRecord],
     profile: &MatchOpponentProfile,
 ) -> HandReport {
+    #[cfg(not(target_arch = "wasm32"))]
     let t0 = Instant::now();
+    #[cfg(not(target_arch = "wasm32"))]
     let cfg = SearchConfig::coach_single_turn();
+    #[cfg(target_arch = "wasm32")]
+    let cfg = SearchConfig::coach_wasm();
     let weights = cfg.weights;
 
     // Filter out trivial forced stock draws (only 1 legal action)
@@ -429,124 +550,23 @@ pub fn analyze_hand(
         .filter(|(_, r)| r.view.phase != Phase::Forced && r.view.phase != Phase::Over)
         .collect();
 
-    // Run all turn analyses in parallel using thread::scope!
     let cfg_ref = &cfg;
+    let weights_ref = &weights;
+    #[cfg(not(target_arch = "wasm32"))]
     let mut reviews: Vec<MoveReview> = thread::scope(|s| {
         let mut handles = Vec::with_capacity(nontrivial.len());
         for (idx, rec) in &nontrivial {
             let rec = *rec;
             let idx = *idx;
-            handles.push(s.spawn(move || {
-                let seed = 0xC0AC_BEEF_0000_0001u64
-                    ^ ((idx as u64).wrapping_mul(0x9e3779b97f4a7c15))
-                    ^ rec.view.hand_mask;
-                let res = search_best_move(&rec.view, profile, cfg_ref, seed);
-                let info = PublicInfo::derive(&rec.view, profile);
-                let best_ev = res.candidates[0].clone();
-                let chosen_ev = res
-                    .candidates
-                    .iter()
-                    .find(|c| c.action == rec.chosen)
-                    .cloned()
-                    .unwrap_or_else(|| best_ev.clone());
-
-                let raw_win_loss = (best_ev.win_prob - chosen_ev.win_prob).max(0.0) * 100.0;
-                let raw_pts_loss = (best_ev.expected_pts - chosen_ev.expected_pts).max(0.0);
-
-                // Check if missed instant Gin!
-                let missed_gin = matches!(best_ev.action, Action::Disc { c, knock: true } if deadwood_mask(rec.view.hand_mask ^ (1u64 << c)) == 0)
-                    && rec.chosen != best_ev.action;
-
-                // Apply tiny noise tolerance so Monte Carlo ties aren't penalized
-                let se_tol = ((best_ev.se_win_prob + chosen_ev.se_win_prob) * 0.45 * 100.0).min(0.65);
-                let eff_win_loss = if rec.chosen == best_ev.action {
-                    0.0
-                } else if raw_win_loss <= se_tol && raw_pts_loss < 1.2 && !missed_gin {
-                    0.0
-                } else {
-                    raw_win_loss
-                };
-                let eff_pts_loss = if eff_win_loss == 0.0 && !missed_gin {
-                    0.0
-                } else {
-                    raw_pts_loss
-                };
-
-                let severity = if missed_gin || eff_win_loss >= 5.5 || eff_pts_loss >= 7.5 {
-                    "blunder"
-                } else if eff_win_loss >= 2.5 || eff_pts_loss >= 3.5 {
-                    "mistake"
-                } else if eff_win_loss >= 1.1 || eff_pts_loss >= 1.7 {
-                    "inaccuracy"
-                } else if eff_win_loss >= 0.45 {
-                    "good"
-                } else {
-                    "best"
-                };
-
-                let (category, title, explanation) = if severity == "best" && eff_win_loss == 0.0 {
-                    (
-                        "optimal".to_string(),
-                        "Optimal move".to_string(),
-                        "Matched the House engine's optimal line.".to_string(),
-                    )
-                } else {
-                    diagnose_mistake(
-                        &rec.view,
-                        &info,
-                        rec.chosen,
-                        &chosen_ev,
-                        &best_ev,
-                        res.opp_est_dw,
-                        &weights,
-                    )
-                };
-
-                let top = rec.view.top_pile();
-                let top_alternatives: Vec<(String, f64, f64)> = res
-                    .candidates
-                    .iter()
-                    .take(3)
-                    .map(|c| {
-                        (
-                            format_action(c.action, top, rec.view.hand_mask),
-                            (c.win_prob * 1000.0).round() / 10.0,
-                            (c.expected_pts * 10.0).round() / 10.0,
-                        )
-                    })
-                    .collect();
-
-                MoveReview {
-                    turn_num: rec.turn_num,
-                    phase: rec.view.phase.as_str().to_string(),
-                    hand: rec.view.hand.clone(),
-                    top_pile: top,
-                    stock_left: rec.view.stock_count,
-                    chosen: rec.chosen,
-                    best: best_ev.action,
-                    chosen_label: format_action(rec.chosen, top, rec.view.hand_mask),
-                    best_label: format_action(best_ev.action, top, rec.view.hand_mask),
-                    chosen_win_pct: (chosen_ev.win_prob * 1000.0).round() / 10.0,
-                    best_win_pct: (best_ev.win_prob * 1000.0).round() / 10.0,
-                    win_loss_pct: (eff_win_loss * 10.0).round() / 10.0,
-                    chosen_ev_pts: (chosen_ev.expected_pts * 10.0).round() / 10.0,
-                    best_ev_pts: (best_ev.expected_pts * 10.0).round() / 10.0,
-                    pts_loss: (eff_pts_loss * 10.0).round() / 10.0,
-                    severity: severity.to_string(),
-                    category,
-                    title,
-                    explanation,
-                    opp_est_dw: (res.opp_est_dw * 10.0).round() / 10.0,
-                    undercut_risk_pct: chosen_ev
-                        .undercut_prob
-                        .or(best_ev.undercut_prob)
-                        .map(|u| (u * 1000.0).round() / 10.0),
-                    top_alternatives,
-                }
-            }));
+            handles.push(s.spawn(move || analyze_one_turn(idx, rec, profile, cfg_ref, weights_ref)));
         }
         handles.into_iter().map(|h| h.join().expect("coach thread")).collect()
     });
+    #[cfg(target_arch = "wasm32")]
+    let mut reviews: Vec<MoveReview> = nontrivial
+        .iter()
+        .map(|&(idx, rec)| analyze_one_turn(idx, rec, profile, cfg_ref, weights_ref))
+        .collect();
 
     // Also detect manual-layout mistakes on knock!
     for rec in records {
@@ -642,6 +662,11 @@ pub fn analyze_hand(
         )
     };
 
+    #[cfg(not(target_arch = "wasm32"))]
+    let elapsed_ms = t0.elapsed().as_millis() as u64;
+    #[cfg(target_arch = "wasm32")]
+    let elapsed_ms = 0u64;
+
     HandReport {
         accuracy_pct,
         total_win_loss_pct: (total_win_loss_pct * 10.0).round() / 10.0,
@@ -653,7 +678,7 @@ pub fn analyze_hand(
         optimal_moves,
         top_leak,
         headline,
-        elapsed_ms: t0.elapsed().as_millis() as u64,
+        elapsed_ms,
         moves: reviews,
     }
 }

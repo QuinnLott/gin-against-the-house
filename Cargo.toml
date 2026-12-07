@@ -7,6 +7,7 @@ description = "Localhost Gin Rummy web app powered by an 18-core Bayesian PIMC +
 [lib]
 name = "gin_house"
 path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
 
 [[bin]]
 name = "gin-server"

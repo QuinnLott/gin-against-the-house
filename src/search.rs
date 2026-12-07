@@ -8,8 +8,38 @@
 //!   6. Regularized CFR+ Equilibrium Refinement + Online Exploitative Adaptation
 
 use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
 use std::thread;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
+
+#[cfg(not(target_arch = "wasm32"))]
+struct Timer(Instant);
+#[cfg(not(target_arch = "wasm32"))]
+impl Timer {
+    #[inline]
+    fn start() -> Self {
+        Self(Instant::now())
+    }
+    #[inline]
+    fn elapsed_ms(&self) -> u64 {
+        self.0.elapsed().as_millis() as u64
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+struct Timer;
+#[cfg(target_arch = "wasm32")]
+impl Timer {
+    #[inline]
+    fn start() -> Self {
+        Self
+    }
+    #[inline]
+    fn elapsed_ms(&self) -> u64 {
+        0
+    }
+}
 
 use crate::belief::{
     align_worlds_to_neural_belief, sample_world, MatchOpponentProfile, OppArchetype, PublicInfo,
@@ -178,6 +208,58 @@ impl SearchConfig {
             continue_edge: 0.012,
             use_neural: true,
             use_cfr: true,
+            use_endgame: true,
+            neural_value_blend: 0.22,
+            rn_exponent: 0.55,
+            belief_net_override: None,
+            value_net_override: None,
+            belief_ensemble_override: None,
+            value_ensemble_override: None,
+            weights: ApexWeights::default(),
+        }
+    }
+
+    /// Browser WASM live config: full Tier 3 2x Ensemble (tournament strength, ~150-300ms/move in-browser).
+    pub fn wasm_live() -> Self {
+        Self {
+            stage1_worlds: 280,
+            stage2_worlds: 920,
+            extra_batch_worlds: 560,
+            max_extra_batches: 2,
+            keep_top: 4,
+            clear_z: 2.15,
+            eval_all_candidates: false,
+            threads: 1,
+            match_equity: true,
+            continue_edge: 0.012,
+            use_neural: true,
+            use_cfr: true,
+            use_endgame: true,
+            neural_value_blend: 0.22,
+            rn_exponent: 0.55,
+            belief_net_override: None,
+            value_net_override: None,
+            belief_ensemble_override: None,
+            value_ensemble_override: None,
+            weights: ApexWeights::default(),
+        }
+    }
+
+    /// Browser WASM Coach config: evaluates every legal move per turn in ~1-3s total client-side.
+    pub fn coach_wasm() -> Self {
+        Self {
+            stage1_worlds: 0,
+            stage2_worlds: 720,
+            extra_batch_worlds: 0,
+            max_extra_batches: 0,
+            keep_top: 32,
+            clear_z: 99.0,
+            eval_all_candidates: true,
+            threads: 1,
+            match_equity: true,
+            continue_edge: 0.010,
+            use_neural: true,
+            use_cfr: false,
             use_endgame: true,
             neural_value_blend: 0.22,
             rn_exponent: 0.55,
@@ -704,12 +786,16 @@ fn eval_batch(
 ) -> BatchAccum {
     let eq = MatchEquity::global();
     let m = cands.len();
+    #[cfg(not(target_arch = "wasm32"))]
     let num_threads = if cfg.threads == 0 {
         thread::available_parallelism().map(|n| n.get()).unwrap_or(4)
     } else {
         cfg.threads
     }
     .min(n_worlds.max(1));
+
+    #[cfg(target_arch = "wasm32")]
+    let num_threads: usize = 1;
 
     let run_chunk = |count: usize, seed: u64| -> BatchAccum {
         let mut rng = Rng::from_seed(seed);
@@ -774,24 +860,31 @@ fn eval_batch(
         return run_chunk(n_worlds, base_seed);
     }
 
-    let base_per = n_worlds / num_threads;
-    let rem = n_worlds % num_threads;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let base_per = n_worlds / num_threads;
+        let rem = n_worlds % num_threads;
 
-    let partials: Vec<BatchAccum> = thread::scope(|s| {
-        let mut handles = Vec::with_capacity(num_threads);
-        for t in 0..num_threads {
-            let cnt = base_per + if t < rem { 1 } else { 0 };
-            let tseed = base_seed ^ ((t as u64).wrapping_mul(0x9e3779b97f4a7c15)).wrapping_add(1337);
-            handles.push(s.spawn(move || run_chunk(cnt, tseed)));
+        let partials: Vec<BatchAccum> = thread::scope(|s| {
+            let mut handles = Vec::with_capacity(num_threads);
+            for t in 0..num_threads {
+                let cnt = base_per + if t < rem { 1 } else { 0 };
+                let tseed = base_seed ^ ((t as u64).wrapping_mul(0x9e3779b97f4a7c15)).wrapping_add(1337);
+                handles.push(s.spawn(move || run_chunk(cnt, tseed)));
+            }
+            handles.into_iter().map(|h| h.join().expect("worker panic")).collect()
+        });
+
+        let mut total = BatchAccum::new(m);
+        for p in &partials {
+            total.merge(p);
         }
-        handles.into_iter().map(|h| h.join().expect("worker panic")).collect()
-    });
-
-    let mut total = BatchAccum::new(m);
-    for p in &partials {
-        total.merge(p);
+        total
     }
-    total
+    #[cfg(target_arch = "wasm32")]
+    {
+        run_chunk(n_worlds, base_seed)
+    }
 }
 
 fn resolve_belief_nets(cfg: &SearchConfig) -> Vec<Arc<Mlp>> {
@@ -860,7 +953,7 @@ pub fn search_best_move(
     cfg: &SearchConfig,
     seed: u64,
 ) -> SearchResult {
-    let t0 = Instant::now();
+    let t0 = Timer::start();
     let all_plans = build_plans(v, cfg.eval_all_candidates);
     let endgame_active = cfg.use_endgame && v.stock_count <= 6;
 
@@ -932,7 +1025,7 @@ pub fn search_best_move(
                         worlds: 0,
                     }],
                     total_worlds: 0,
-                    elapsed_ms: t0.elapsed().as_millis() as u64,
+                    elapsed_ms: t0.elapsed_ms(),
                     opp_est_dw: 0.0,
                     opp_knock_threat: 0.0,
                     cfr_value: 0.99,
@@ -1196,7 +1289,7 @@ pub fn search_best_move(
         best_action,
         candidates: results,
         total_worlds,
-        elapsed_ms: t0.elapsed().as_millis() as u64,
+        elapsed_ms: t0.elapsed_ms(),
         opp_est_dw: accum.sum_opp_dw / sw,
         opp_knock_threat: accum.sum_opp_knock / sw,
         cfr_value,

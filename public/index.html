@@ -3,24 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#123a2c">
 <title>Gin Against the House</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Spectral:ital,wght@0,400;0,500;0,600;1,400;1,500&display=swap" rel="stylesheet">
 <style>
 :root{
-  /* One felt colour, one typeface, white ink at three strengths. Colour is reserved for the cards and for severity. */
-  --felt:#1d5c45; --deep:#123a2c; --panel:#10271f;
-  --ink:#f2f5f1; --ink2:rgba(242,245,241,.7); --ink3:rgba(242,245,241,.46); --line:rgba(242,245,241,.16);
-  --ok:#8fdcae; --red:#f08a8a; --amber:#f0aa72; --straw:#ecd07e;
-  --sans:"Inter",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;
-  --cw:clamp(52px,min(20.5vw,15vh),136px); --ch:calc(var(--cw)*1.4); color-scheme:dark;
+  /* One felt color, tone on tone. The cards are the only other color on the table. */
+  --felt:#1e5f47; --deep:#103427; --ink:#f1f6f0; --ink2:rgba(241,246,240,.72); --ink3:rgba(241,246,240,.46); --line:rgba(241,246,240,.17);
+  --serif:"Spectral","Iowan Old Style","Palatino Linotype",Georgia,serif;
+  --cw:clamp(52px,min(20.5vw,15.2vh),136px); --ch:calc(var(--cw)*1.4); color-scheme:dark;
 }
 *{box-sizing:border-box}
-[hidden]{display:none!important}
 html,body{height:100%;margin:0}
-body{background:var(--deep);color:var(--ink);font:400 15px/1.45 var(--sans);font-variant-numeric:tabular-nums lining-nums;-webkit-font-smoothing:antialiased;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
+body{background:var(--deep);color:var(--ink);font:400 17px/1.35 var(--serif);-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
 button{font:inherit;color:inherit;cursor:pointer}
 :focus-visible{outline:2px solid var(--ink);outline-offset:3px}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
@@ -29,69 +23,40 @@ button{font:inherit;color:inherit;cursor:pointer}
 <body>
 
 <style>
-.table{position:relative;min-height:100%;display:grid;grid-template-rows:auto auto 1fr auto auto auto;justify-items:center;padding:16px 16px 20px;overflow:hidden;
+.table{position:relative;min-height:100%;display:grid;grid-template-rows:auto auto 1fr auto auto auto;justify-items:center;padding:16px 16px 22px;overflow:hidden;
   background:
-    radial-gradient(120% 85% at 50% 42%,rgba(255,255,255,.07),rgba(255,255,255,0) 46%,rgba(0,0,0,.36) 100%),
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .5 0'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='.4'/%3E%3C/svg%3E"),
+    radial-gradient(120% 85% at 50% 42%,rgba(255,255,255,.09),rgba(255,255,255,0) 46%,rgba(0,0,0,.4) 100%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .5 0'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='.5'/%3E%3C/svg%3E"),
     var(--felt)}
-
-/* Scoreboard */
-.bar{width:min(100%,1040px);display:grid;grid-template-columns:1fr auto 1fr;align-items:start;gap:16px;padding:2px 4px 0}
-.score{width:clamp(110px,22vw,200px);min-width:0;justify-self:start}
-.score.right{justify-self:end}
-.trow{display:flex;align-items:baseline;gap:8px}
-.score.right .trow{flex-direction:row-reverse}
-.name{font-size:13px;font-weight:500;color:var(--ink3);transition:color .3s}
-.score.turn .name{color:var(--ink)}
-.trow b{font-weight:600;font-size:24px;line-height:1.1;letter-spacing:-.01em;color:var(--ink)}
-.dealer{font-size:11px;color:var(--ink3)}
-.track{display:block;height:2px;margin-top:6px;background:var(--line)}
-.track i{display:block;height:100%;width:0;background:var(--ink);transition:width .7s}
+.table::before{content:"";position:absolute;inset:7px;border:1px solid var(--line);border-radius:24px;pointer-events:none}
+.bar{width:min(100%,1040px);display:flex;justify-content:space-between;align-items:flex-start;padding:2px 8px 0}
+.score{display:grid;grid-template-columns:auto auto;justify-content:start;column-gap:8px;align-items:baseline;font-size:16px;color:var(--ink2)}
+.score b{font-weight:600;font-size:23px;color:var(--ink);font-feature-settings:"lnum","tnum"}
+.score .track{grid-column:1/-1;display:block;width:clamp(84px,24vw,190px);height:2px;margin-top:5px;background:var(--line)}
+.score .track i{display:block;height:100%;width:0;background:var(--ink);transition:width .7s}
+.score.right{justify-content:end}
 .score.right .track i{margin-left:auto}
-.bar-mid,.nav{display:flex;align-items:center;gap:16px;justify-content:center}
-.bar-mid{padding-top:5px}
-.link{background:none;border:0;padding:4px 0;font-size:13px;font-weight:500;color:var(--ink2);white-space:nowrap;transition:color .2s}
-.engine-badge{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--ink3);white-space:nowrap}
-.engine-badge::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--ink3)}
-.engine-badge.live::before{background:var(--ok)}
-
-/* Felt zones */
+.link{background:none;border:0;padding:5px 8px;font-size:15px;color:var(--ink2);text-decoration:underline;text-decoration-color:var(--ink3);text-underline-offset:4px}
 .zone{pointer-events:none}
 #zHouse{width:min(100%,1040px);height:calc(var(--ch)*.62);margin-top:12px}
 .mid{display:flex;gap:calc(var(--cw)*.6);align-self:center;padding:10px 0 2px}
 .spot{display:grid;justify-items:center;gap:9px}
 .spot .zone{width:var(--cw);height:var(--ch);border-radius:calc(var(--cw)*.05);outline:1px solid var(--line);outline-offset:5px;transition:outline-color .3s}
-.spot .zone.live{outline-color:rgba(242,245,241,.65)}
-.cap{min-height:26px;padding:2px 6px;background:none;border:0;font-size:12.5px;color:var(--ink3)}
-button.cap{transition:color .2s}
-button.cap:not(:empty){color:var(--ink2);text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:4px}
-#say{margin:8px 0 4px;min-height:2.9em;max-width:min(94%,52ch);text-align:center;font-size:16px;line-height:1.45;color:var(--ink);text-wrap:balance}
-#say b{display:block;font-weight:600;font-size:clamp(20px,5vw,24px);line-height:1.2;letter-spacing:-.01em;margin-bottom:4px}
+.spot .zone.live{outline-color:rgba(241,246,240,.7)}
+.cap{min-height:26px;padding:2px 6px;background:none;border:0;font-size:14px;color:var(--ink3);font-feature-settings:"lnum"}
+button.cap{text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:4px}
+#say{margin:8px 0 4px;min-height:2.75em;max-width:min(94%,46ch);text-align:center;font-style:italic;text-wrap:balance}
+#say b{display:block;font-weight:500;font-size:clamp(23px,5.6vw,31px);line-height:1.15;margin-bottom:5px}
 #say span{color:var(--ink2)}
-#say .coach-note{display:block;margin-top:6px;font-size:13px;color:var(--ink3)}
 #zHand{width:min(100%,1040px);height:calc(var(--ch)*1.2)}
-
-/* Actions */
-.foot{width:min(100%,600px);display:grid;grid-template-columns:1fr;gap:6px;margin-top:14px;padding:0 4px}
+.foot{width:min(100%,560px);display:grid;grid-template-columns:1fr;gap:4px;margin-top:14px;padding:0 4px}
 .dwrow{display:flex;justify-content:space-between;align-items:baseline;gap:12px;min-height:28px}
-#dw{display:inline-flex;align-items:baseline;gap:6px;font-size:14px;color:var(--ink2);white-space:nowrap}
-#dw b{font-weight:600;font-size:16px;color:var(--ink);transition:color .3s}
-#dw em{font-style:normal;color:var(--ink3)}
-#dw[data-state] b{color:var(--ok)}
-#dw[data-state=""] b{color:var(--ink)}
-#acts{display:flex;gap:8px;justify-content:flex-end;min-height:42px}
-@media (min-width:600px){.foot{grid-template-columns:1fr auto;align-items:center;gap:20px}.dwrow{gap:20px}}
-.btn{min-height:42px;padding:9px 16px;border-radius:8px;border:1px solid rgba(242,245,241,.32);background:transparent;font-weight:500;font-size:14.5px;line-height:1.2;color:var(--ink);white-space:nowrap;transition:background .2s,border-color .2s}
-.btn.pri{background:var(--ink);border-color:var(--ink);color:#0f2a20;font-weight:600}
-.btn.warn{border-color:rgba(236,208,126,.55);color:var(--straw)}
-.btn.good{border-color:rgba(143,220,174,.5);color:var(--ok)}
-@media (hover:hover){
-  .link:hover,button.cap:not(:empty):hover{color:var(--ink)}
-  .btn:hover{background:rgba(242,245,241,.08);border-color:rgba(242,245,241,.5)}
-  .btn.pri:hover{background:#fff;border-color:#fff}
-}
-
-/* Cards */
+.dwrow .link{padding:2px 0}
+#dw{font-size:16px;color:var(--ink2);font-feature-settings:"lnum"}
+#acts{display:flex;gap:10px;justify-content:flex-end;min-height:48px}
+@media (min-width:600px){.foot{grid-template-columns:1fr auto;align-items:center}}
+.btn{min-height:46px;padding:9px 18px;border-radius:999px;border:1px solid rgba(241,246,240,.5);background:transparent;font-weight:500;font-size:16px;color:var(--ink);white-space:nowrap}
+.btn.pri{background:var(--ink);border-color:var(--ink);color:var(--deep)}
 #cards{position:absolute;inset:0;pointer-events:none}
 .card{position:absolute;left:0;top:0;width:var(--cw);height:var(--ch);pointer-events:auto;transition:transform .46s cubic-bezier(.2,.85,.25,1)}
 .card.live{cursor:pointer}
@@ -102,43 +67,22 @@ button.cap:not(:empty){color:var(--ink2);text-decoration:underline;text-decorati
 .face,.rear{position:absolute;inset:0;display:block;width:100%;height:100%;border-radius:calc(var(--cw)*.05);backface-visibility:hidden;-webkit-backface-visibility:hidden;background-color:#fff;box-shadow:0 1px 1.5px rgba(0,0,0,.42),0 3px 9px rgba(0,0,0,.22);transition:box-shadow .3s}
 .rear{background:#fff url(cards/back.svg) center/100% 100% no-repeat;transform:rotateY(180deg)}
 .card.flat .face,.card.flat .rear{box-shadow:none}
-@media (hover:hover){.card.live:hover .face,.card.live:hover .rear{box-shadow:0 2px 3px rgba(0,0,0,.42),0 10px 18px rgba(0,0,0,.32)}}
-.card.sel .face,.card.drag .face{box-shadow:0 2px 3px rgba(0,0,0,.4),0 16px 26px rgba(0,0,0,.38)}
+.card.sel .face{box-shadow:0 2px 3px rgba(0,0,0,.4),0 16px 24px rgba(0,0,0,.36)}
+@media (hover:hover){.card.live:hover .face,.card.live:hover .rear{box-shadow:0 2px 3px rgba(0,0,0,.42),0 10px 18px rgba(0,0,0,.34)}}
 .card.fresh::after{content:"";position:absolute;left:50%;top:calc(var(--ch)*-.085);width:6px;height:6px;margin-left:-3px;border-radius:50%;background:var(--ink)}
 .card:focus-visible{outline:0}
 .card:focus-visible .face{outline:3px solid var(--ink);outline-offset:2px}
 .snap .card,.snap .inner{transition:none}
-
-@media (max-width:599px){
-  .bar{gap:10px}
-  .score{width:100%}
-  .trow{gap:6px}
-  .name{font-size:12px}
-  .trow b{font-size:21px}
-  .dealer{font-size:0}
-  .dealer::after{content:"D";font-size:10px;font-weight:600}
-  .bar-mid{flex-direction:column;gap:2px;padding-top:0}
-  .nav{gap:14px}
-  .engine-badge{font-size:11px}
-}
 </style>
 <main class="table" id="table">
   <header class="bar">
-    <div class="score" id="pYou">
-      <div class="trow"><span class="name">You</span><b id="sYou">0</b><span class="dealer" id="dYou" hidden>dealer</span></div>
-      <i class="track"><i id="tYou"></i></i>
-    </div>
+    <div class="score"><span>You</span><b id="sYou">0</b><i class="track"><i id="tYou"></i></i></div>
     <div class="bar-mid">
-      <div class="nav">
-        <button class="link" id="openRules" type="button">Rules</button>
-        <button class="link" id="openCoachTop" type="button" hidden>Mistakes</button>
-      </div>
+      <button class="link" id="openRules" type="button">Rules</button>
+      <button class="link engine-pill" id="openCoachTop" type="button" hidden>Mistakes</button>
       <span class="engine-badge" id="engineBadge" title="Local Rust Apex Engine">Apex</span>
     </div>
-    <div class="score right" id="pHouse">
-      <div class="trow"><span class="name">House</span><b id="sHouse">0</b><span class="dealer" id="dHouse" hidden>dealer</span></div>
-      <i class="track"><i id="tHouse"></i></i>
-    </div>
+    <div class="score right"><span>House</span><b id="sHouse">0</b><i class="track"><i id="tHouse"></i></i></div>
   </header>
   <div class="zone" id="zHouse"></div>
   <div class="mid">
@@ -152,110 +96,96 @@ button.cap:not(:empty){color:var(--ink2);text-decoration:underline;text-decorati
 </main>
 
 <style>
-/* Dialogs: one flat panel, hairline borders, no effects. */
-dialog{width:min(94vw,560px);max-width:none;padding:24px 24px 20px;border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--ink);font-size:14.5px;line-height:1.55;box-shadow:0 24px 60px rgba(0,0,0,.5)}
-dialog::backdrop{background:rgba(5,16,12,.66)}
-dialog h2{margin:0 0 14px;font-weight:600;font-size:20px;line-height:1.25;letter-spacing:-.01em}
-dialog h2:focus{outline:0}
-dialog h3{margin:22px 0 10px;font-weight:600;font-size:13px;color:var(--ink2)}
+.bar-mid{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:center}
+.engine-badge{font-size:12px;letter-spacing:.04em;text-transform:uppercase;padding:3px 9px;border-radius:999px;border:1px solid var(--line);color:var(--ink2);font-feature-settings:"lnum","tnum"}
+.engine-badge.live{border-color:rgba(140,224,168,.45);color:#c9f5d7;background:rgba(140,224,168,.08)}
+.engine-pill{color:#f5d58b;text-decoration-color:rgba(245,213,139,.45)}
+#say .coach-note{display:block;margin-top:6px;font-style:normal;font-size:14px;color:var(--ink2)}
+.btn.warn{border-color:rgba(245,213,139,.65);color:#fae2a8}
+.btn.good{border-color:rgba(140,224,168,.55);color:#c9f5d7}
+dialog{max-width:min(94vw,540px);padding:22px 22px 18px;border:1px solid var(--line);border-radius:18px;background:var(--deep);color:var(--ink);font-size:16px;line-height:1.5;box-shadow:0 24px 60px rgba(0,0,0,.55)}
+dialog::backdrop{background:rgba(6,20,15,.68);backdrop-filter:blur(2px)}
+dialog h2{margin:0 0 10px;font-weight:500;font-size:24px}
 dialog p{margin:0 0 12px;color:var(--ink2)}
-/* The rules can outgrow a short viewport; the buttons stay pinned to the bottom edge. */
-dialog .row{position:sticky;bottom:-20px;display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;margin:16px -24px -20px;padding:14px 24px 20px;background:var(--panel);border-top:1px solid var(--line)}
-.credit{font-size:12.5px;color:var(--ink3)!important;margin:14px 0 0!important}
-.engine-box{margin:18px 0 0;padding-top:16px;border-top:1px solid var(--line)}
-.engine-box label{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;font-weight:500;color:var(--ink)}
-.engine-box select{max-width:100%;padding:7px 10px;border-radius:8px;border:1px solid rgba(242,245,241,.3);background:var(--panel);color:var(--ink);font:inherit;font-size:13.5px;font-weight:400}
-.engine-telemetry{margin-top:10px;font-size:13px;color:var(--ink3)}
-.tline{color:var(--ink2)}
-.tgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(96px,1fr));gap:12px 16px;margin-top:12px}
-.tstat small{display:block;font-size:11.5px;color:var(--ink3)}
-.tstat b{display:block;margin-top:1px;font-weight:500;font-size:14px;color:var(--ink);white-space:nowrap}
+dialog .row{display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;margin-top:18px}
+.engine-box{margin:14px 0 4px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:rgba(255,255,255,.03)}
+.engine-box label{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:15px;color:var(--ink)}
+.engine-box select{background:var(--deep);color:var(--ink);border:1px solid rgba(241,246,240,.35);border-radius:8px;padding:5px 10px;font:inherit;font-size:14px}
+.engine-telemetry{margin-top:8px;font-size:13px;color:var(--ink3);font-feature-settings:"lnum","tnum"}
 
-/* Post-mortem */
-dialog.coach{width:min(95vw,760px);max-height:min(90vh,840px);padding:0;overflow:hidden;display:none;flex-direction:column}
+/* Post-Hand Mistake Coach Dialog */
+dialog.coach{width:min(95vw,760px);max-width:760px;max-height:min(88vh,820px);padding:0;overflow:hidden;display:none;flex-direction:column}
 dialog.coach[open]{display:flex}
-.coach-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-end;gap:8px 16px;padding:20px 24px 0;border-bottom:1px solid var(--line)}
-.coach-head h2{margin:0 0 14px}
-.coach-tabs,.coach-filter{display:flex;gap:18px}
-.ctab{padding:8px 0 12px;margin-bottom:-1px;background:none;border:0;border-bottom:2px solid transparent;font-size:13.5px;font-weight:500;color:var(--ink3);white-space:nowrap;transition:color .2s}
-.ctab.on{color:var(--ink);border-bottom-color:var(--ink)}
-.coach-filter .ctab{padding:4px 0 6px}
-.coach-body{padding:20px 24px 22px;overflow-y:auto;flex:1;min-height:0;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
-.coach-body>p{padding:24px 0;text-align:center}
-.coach-hero,.coach-summary{display:contents}
-.coach-body>.coach-hero{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:16px 20px;margin-bottom:18px;padding-bottom:18px;border-bottom:1px solid var(--line)}
-.cstat{min-width:0}
-.cstat small{display:block;font-size:12px;color:var(--ink3)}
-.cstat strong{display:block;margin-top:3px;font-weight:600;font-size:21px;line-height:1.2;letter-spacing:-.01em;color:var(--ink)}
-.cstat strong.txt{font-size:14.5px;line-height:1.35;letter-spacing:0;margin-top:5px}
-.cstat .sub{display:block;margin-top:2px;font-size:12.5px;color:var(--ink3)}
-.coach-headline{margin-bottom:18px;font-size:15.5px;line-height:1.5;color:var(--ink)}
-.coach-bar{display:flex;justify-content:space-between;align-items:baseline;gap:8px 16px;margin-bottom:14px;flex-wrap:wrap}
-.mmeta{font-size:12.5px;color:var(--ink3)}
-.mcard{--sc:var(--ok);border:1px solid var(--line);border-left:2px solid var(--sc);border-radius:8px;padding:14px 16px;margin-bottom:10px}
-.mcard.blunder{--sc:var(--red)}
-.mcard.mistake{--sc:var(--amber)}
-.mcard.inaccuracy{--sc:var(--straw)}
-.mhead{display:flex;justify-content:space-between;align-items:baseline;gap:6px 12px;flex-wrap:wrap;margin-bottom:6px}
-.mhead>div{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 10px}
-.sev{font-size:12px;font-weight:600;text-transform:capitalize;color:var(--sc)}
-.mloss{font-size:12.5px;font-weight:500;color:var(--sc)}
-.mtitle{font-weight:600;font-size:16px;line-height:1.3;color:var(--ink);margin:0 0 10px}
-.mcompare{display:grid;grid-template-columns:1fr auto 1fr;gap:12px;align-items:center;margin-bottom:10px;padding:10px 12px;border-radius:6px;background:rgba(0,0,0,.18)}
-.mvs{color:var(--ink3)}
-@media (max-width:520px){.mcompare{grid-template-columns:1fr;gap:8px}.mvs{display:none}}
-.mpick{min-width:0}
-.mpick small{display:block;font-size:11.5px;color:var(--ink3)}
-.mpick b{display:block;font-weight:600;font-size:14.5px;color:var(--ink);margin-top:1px}
-.mpick.bestpick b{color:var(--ok)}
-.mpick>span{display:block;margin-top:1px;font-size:12.5px;color:var(--ink2)}
-.mexp{margin:0 0 10px;font-size:14px;color:var(--ink2);line-height:1.55;user-select:text;-webkit-user-select:text}
-.mhand{display:flex;flex-wrap:wrap;gap:2px 8px;align-items:baseline;font-size:12.5px;color:var(--ink3)}
-/* Card names are plain text; hearts and diamonds are tinted. */
-.cpill{font-weight:600;font-size:13px;color:var(--ink)}
-.cpill.red{color:var(--red)}
-.mpick .cpill{font-size:inherit;color:inherit}
-.mpick .cpill.red{color:var(--red)}
-.malts{margin-top:10px;padding-top:10px;border-top:1px solid var(--line);font-size:12.5px;color:var(--ink3);display:flex;flex-wrap:wrap;gap:2px 14px}
-.malts .cpill{font-size:inherit;font-weight:500;color:var(--ink2)}
-.malts .cpill.red{color:var(--red)}
-.leak-row{display:grid;grid-template-columns:1fr auto;gap:8px 12px;align-items:baseline;padding:11px 0;border-bottom:1px solid var(--line);font-size:14px}
-.leak-row b{font-weight:500;color:var(--ink)}
-.leak-row .mloss{color:var(--ink2)}
-.leak-bar{grid-column:1/-1;height:3px;background:var(--line)}
-.leak-bar i{display:block;height:100%;background:var(--ink2)}
-.coach-foot{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 24px 16px;border-top:1px solid var(--line)}
-@media (max-width:599px){
-  dialog{padding:20px 18px 16px}
-  dialog .row{bottom:-16px;margin:16px -18px -16px;padding:12px 18px 16px}
-  .coach-head{padding:18px 18px 0}
-  .coach-body{padding:16px 18px 18px}
-  .coach-foot{padding:10px 18px 14px}
-}
+.coach-head{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:18px 22px 14px;border-bottom:1px solid var(--line)}
+.coach-head h2{margin:0;font-size:23px}
+.coach-tabs{display:flex;gap:8px;align-items:center}
+.ctab{background:none;border:1px solid transparent;border-radius:999px;padding:5px 13px;font-size:14px;color:var(--ink2)}
+.ctab.on{border-color:rgba(241,246,240,.4);background:rgba(241,246,240,.08);color:var(--ink)}
+.coach-body{padding:16px 22px 20px;overflow-y:auto;flex:1;min-height:0}
+.coach-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:14px}
+.cstat{padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:rgba(255,255,255,.03)}
+.cstat small{display:block;font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--ink3)}
+.cstat strong{display:block;margin-top:2px;font-size:22px;font-weight:600;color:var(--ink);font-feature-settings:"lnum","tnum"}
+.cstat .sub{font-size:13px;color:var(--ink2)}
+.coach-headline{padding:11px 14px;border-radius:12px;border:1px solid var(--line);background:rgba(241,246,240,.04);color:var(--ink);font-size:15px;margin-bottom:14px}
+.coach-bar{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap}
+.coach-filter{display:flex;gap:6px}
+.mcard{border:1px solid var(--line);border-radius:14px;padding:14px 15px;margin-bottom:11px;background:rgba(255,255,255,.025)}
+.mcard.blunder{border-color:rgba(244,114,114,.55);background:rgba(244,114,114,.06)}
+.mcard.mistake{border-color:rgba(246,166,104,.5);background:rgba(246,166,104,.055)}
+.mcard.inaccuracy{border-color:rgba(243,210,118,.42);background:rgba(243,210,118,.045)}
+.mcard.best,.mcard.good{border-color:rgba(140,224,168,.25)}
+.mhead{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px}
+.mmeta{font-size:13px;color:var(--ink3);font-feature-settings:"lnum"}
+.sev{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;margin-right:6px}
+.sev.blunder{background:rgba(244,114,114,.22);color:#ffb3b3;border:1px solid rgba(244,114,114,.5)}
+.sev.mistake{background:rgba(246,166,104,.22);color:#ffd0a6;border:1px solid rgba(246,166,104,.45)}
+.sev.inaccuracy{background:rgba(243,210,118,.2);color:#fae5a5;border:1px solid rgba(243,210,118,.42)}
+.sev.good,.sev.best{background:rgba(140,224,168,.16);color:#c9f5d7;border:1px solid rgba(140,224,168,.38)}
+.mloss{font-size:13px;font-weight:600;color:#ffb9a6;font-feature-settings:"lnum","tnum"}
+.mcard.best .mloss,.mcard.good .mloss{color:#a8e8be}
+.mtitle{font-size:17px;font-weight:600;color:var(--ink);margin:0 0 8px}
+.mcompare{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:9px}
+@media (max-width:520px){.mcompare{grid-template-columns:1fr}}
+.mpick{padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:rgba(0,0,0,.16);font-size:14px}
+.mpick.bestpick{border-color:rgba(140,224,168,.38);background:rgba(140,224,168,.07)}
+.mpick small{display:block;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--ink3)}
+.mpick b{display:block;font-weight:600;color:var(--ink);margin-top:1px}
+.mpick span{font-size:12px;color:var(--ink2);font-feature-settings:"lnum","tnum"}
+.mexp{margin:0 0 9px;font-size:14.5px;color:var(--ink2);line-height:1.48}
+.mhand{display:flex;flex-wrap:wrap;gap:4px;align-items:center;font-size:12px;color:var(--ink3)}
+.cpill{display:inline-flex;align-items:center;padding:2px 6px;border-radius:5px;background:rgba(241,246,240,.92);color:#14231c;font-weight:600;font-size:12px;line-height:1.2;font-feature-settings:"lnum"}
+.cpill.red{color:#a81c28}
+.cpill.top{background:rgba(243,210,118,.95);color:#1b1a10}
+.malts{margin-top:8px;padding-top:7px;border-top:1px dashed var(--line);font-size:12.5px;color:var(--ink3);display:flex;flex-wrap:wrap;gap:10px}
+.leak-row{display:grid;grid-template-columns:1fr auto;gap:8px;align-items:center;padding:10px 12px;border:1px solid var(--line);border-radius:10px;margin-bottom:8px;background:rgba(255,255,255,.025)}
+.leak-bar{grid-column:1/-1;height:5px;border-radius:99px;background:var(--line);overflow:hidden}
+.leak-bar i{display:block;height:100%;background:linear-gradient(90deg,#f3c969,#f26b6b)}
+.coach-foot{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 22px 16px;border-top:1px solid var(--line)}
 </style>
-<dialog id="rules" aria-labelledby="rulesTitle">
-  <h2 id="rulesTitle" tabindex="-1" autofocus>Rules at this table</h2>
+<dialog id="rules">
+  <h2>Rules at this table</h2>
   <p>Knock with 10 or less in deadwood. Gin scores 25 plus the other hand's deadwood. An undercut scores 25 plus the difference. Aces are low, the winner of a hand deals the next, and the first to 100 takes the match.</p>
   <p>Tap the stock or the top discard to draw. Tap a card to lift it, then tap it again to throw it. The count under the discards opens the pile so you can read what has gone.</p>
   <p>You arrange your own hand: drag a card to move it. Only cards you have put side by side count as a meld, and a knock scores the melds as you laid them out. Choose Sort for me to hand that job back.</p>
   <p>The House never sees your cards. Powered by a multi-threaded Rust Apex engine, it builds a calibrated Bayesian belief over your hand from every pickup, discard, and pass, evaluates joint 2-ply plans and exact knock showdowns across tens of thousands of worlds, and audits your mistakes after every hand.</p>
   <div class="engine-box">
     <label for="engineMode">
-      <span>House engine</span>
+      <span>House Engine</span>
       <select id="engineMode">
-        <option value="apex">Apex Grandmaster (Rust Multi-Core)</option>
+        <option value="apex">Apex Tier-3 (Neural ReBeL + CFR+)</option>
         <option value="original">Original House (Legacy makeBot)</option>
       </select>
     </label>
-    <div class="engine-telemetry" id="engineTelemetry">Connecting to local Apex server…</div>
+    <div class="engine-telemetry" id="engineTelemetry">Initializing Tier 3 engine…</div>
   </div>
-  <p class="credit">Card faces by Adrian Kennard, released to the public domain.</p>
+  <p style="margin-top:12px">Card faces by Adrian Kennard, released to the public domain.</p>
   <div class="row"><button class="btn" type="button" id="reset">Start a new match</button><button class="btn pri" type="button" id="closeRules">Back to the table</button></div>
 </dialog>
 
-<dialog id="coachDialog" class="coach" aria-labelledby="coachTitle">
+<dialog id="coachDialog" class="coach">
   <div class="coach-head">
-    <h2 id="coachTitle" tabindex="-1" autofocus>House Post-Mortem</h2>
+    <h2>House Post-Mortem</h2>
     <div class="coach-tabs">
       <button class="ctab on" type="button" data-ctab="hand">This Hand</button>
       <button class="ctab" type="button" data-ctab="match">Match Leaks</button>
@@ -939,7 +869,10 @@ dialog.coach[open]{display:flex}
   }
 
   let worker = null, waiting = null, asked = null, fallback = null;
-  let serverOnline = false, serverCores = 0, serverNeural = false, serverModels = 0, serverParams = 0, lastEngineMeta = null;
+  let serverOnline = false, wasmOnline = false, wasmLoading = false, wasmPct = 0, wasmFailed = false;
+  let serverCores = 0, serverNeural = false, serverModels = 0, serverParams = 0, lastEngineMeta = null;
+  let wasmWorker = null, wasmReqId = 1, wasmPending = new Map(), wasmReadyResolve = null;
+  let wasmReadyPromise = new Promise(r => { wasmReadyResolve = r; });
   let coachLoading = false, coachTab = 'hand', coachFilter = 'mistakes';
   const local = () => fallback || (fallback = Gin.makeBot());
   try {
@@ -949,6 +882,81 @@ dialog.coach[open]{display:flex}
     worker.onerror = () => { worker = null; const r = waiting; waiting = null; if (r) r(local()(asked)); };
   } catch (e) {
     worker = null;
+  }
+
+  function engineAvailable() {
+    return serverOnline || wasmOnline;
+  }
+
+  function startWasmWorker() {
+    if (wasmWorker || wasmFailed) return;
+    if (typeof WebAssembly === 'undefined' || typeof Worker === 'undefined') {
+      wasmFailed = true;
+      wasmReadyResolve(false);
+      updateEngineUi();
+      return;
+    }
+    wasmLoading = true;
+    wasmPct = 2;
+    updateEngineUi();
+    try {
+      wasmWorker = new Worker('./wasm-worker.js');
+      wasmWorker.onmessage = e => {
+        const msg = e.data || {};
+        if (msg.type === 'progress') {
+          wasmPct = msg.pct || wasmPct;
+          updateEngineUi();
+        } else if (msg.type === 'ready' && msg.ok) {
+          wasmLoading = false;
+          wasmOnline = true;
+          serverCores = msg.cores || 1;
+          serverNeural = !!(msg.neuralBelief && msg.neuralValue);
+          serverModels = Math.max(msg.beliefModels || 0, msg.valueModels || 0);
+          serverParams = msg.totalParams || 0;
+          wasmReadyResolve(true);
+          updateEngineUi();
+          if (G && G.st && G.st.phase === 'over' && !G.lastReport && G.decisions && G.decisions.length) {
+            requestHandAnalysis();
+          }
+        } else if (msg.type === 'error') {
+          wasmLoading = false;
+          wasmFailed = true;
+          wasmReadyResolve(false);
+          updateEngineUi();
+        } else if (msg.type === 'result') {
+          const entry = wasmPending.get(msg.id);
+          if (entry) {
+            wasmPending.delete(msg.id);
+            if (msg.error) entry.reject(new Error(msg.error));
+            else entry.resolve(msg.data);
+          }
+        }
+      };
+      wasmWorker.onerror = () => {
+        wasmLoading = false;
+        wasmFailed = true;
+        wasmOnline = false;
+        wasmReadyResolve(false);
+        for (const [, entry] of wasmPending) entry.reject(new Error('wasm worker crashed'));
+        wasmPending.clear();
+        updateEngineUi();
+      };
+      wasmWorker.postMessage({ type: 'init' });
+    } catch (e) {
+      wasmLoading = false;
+      wasmFailed = true;
+      wasmReadyResolve(false);
+      updateEngineUi();
+    }
+  }
+
+  function callWasm(type, payload) {
+    return new Promise((resolve, reject) => {
+      if (!wasmWorker || !wasmOnline) return reject(new Error('WASM offline'));
+      const id = wasmReqId++;
+      wasmPending.set(id, { resolve, reject });
+      wasmWorker.postMessage({ type, id, payload });
+    });
   }
 
   function updateEngineUi() {
@@ -967,49 +975,75 @@ dialog.coach[open]{display:flex}
       let line = serverNeural
         ? ('Connected to Tier 3 ReBeL + CFR+ Rust server (' + serverCores + ' cores · ' + (serverModels > 1 ? (serverModels + '× neural ensemble · ') : '') + (serverParams / 1e6).toFixed(2) + 'M params).')
         : ('Connected to native Rust server (' + serverCores + ' CPU cores).');
-      const tile = (k, v) => '<div class="tstat"><small>' + k + '</small><b>' + esc(v) + '</b></div>';
-      let tiles = tile('Cores', serverCores);
-      if (serverNeural) tiles += tile('Models', Math.max(1, serverModels) + '×') + tile('Params', (serverParams / 1e6).toFixed(2) + 'M');
       if (lastEngineMeta) {
-        tiles += tile('Last move', (Number(lastEngineMeta.worlds) || 0).toLocaleString() + ' worlds') + tile('Latency', (Number(lastEngineMeta.elapsedMs) || 0) + ' ms');
-        if (typeof lastEngineMeta.winProb === 'number') tiles += tile('House win est.', lastEngineMeta.winProb.toFixed(1) + '%');
+        line += ' Last move: ' + (lastEngineMeta.worlds || 0).toLocaleString() + ' worlds in ' + (lastEngineMeta.elapsedMs || 0) + ' ms';
+        if (typeof lastEngineMeta.winProb === 'number') line += ' · House win est. ' + lastEngineMeta.winProb.toFixed(1) + '%';
         if (lastEngineMeta.neuralActive && typeof lastEngineMeta.cfrEntropy === 'number' && lastEngineMeta.cfrEntropy > 0.01) {
-          tiles += tile('CFR entropy', lastEngineMeta.cfrEntropy.toFixed(2));
+          line += ' · CFR H=' + lastEngineMeta.cfrEntropy.toFixed(2);
         }
       }
-      tel.innerHTML = '<div class="tline">' + esc(line) + '</div><div class="tgrid">' + tiles + '</div>';
+      tel.textContent = line;
+    } else if (wasmOnline) {
+      badge.classList.add('live');
+      badge.textContent = mode === 'apex'
+        ? (serverNeural ? 'Tier 3 · WASM' : 'Apex · WASM')
+        : 'Original';
+      let line = serverNeural
+        ? ('Running Tier 3 ReBeL + CFR+ locally in browser WASM (' + (serverModels > 1 ? (serverModels + '× neural ensemble · ') : '') + (serverParams / 1e6).toFixed(2) + 'M params · 100% client-side).')
+        : 'Running Apex Rust engine locally in browser WASM.';
+      if (lastEngineMeta) {
+        line += ' Last move: ' + (lastEngineMeta.worlds || 0).toLocaleString() + ' worlds in ' + (lastEngineMeta.elapsedMs || 0) + ' ms';
+        if (typeof lastEngineMeta.winProb === 'number') line += ' · House win est. ' + lastEngineMeta.winProb.toFixed(1) + '%';
+        if (lastEngineMeta.neuralActive && typeof lastEngineMeta.cfrEntropy === 'number' && lastEngineMeta.cfrEntropy > 0.01) {
+          line += ' · CFR H=' + lastEngineMeta.cfrEntropy.toFixed(2);
+        }
+      }
+      tel.textContent = line;
+    } else if (wasmLoading) {
+      badge.classList.remove('live');
+      badge.textContent = 'Loading AI ' + wasmPct + '%';
+      tel.textContent = 'Downloading Tier 3 neural ensemble for client-side WASM (' + wasmPct + '%) — cached after first load.';
     } else {
       badge.classList.remove('live');
       badge.textContent = 'Browser JS';
-      tel.innerHTML = '<div class="tline off">Local Rust server not detected — using built-in browser worker fallback.</div>';
+      tel.textContent = 'WASM unavailable — using built-in browser JS worker fallback.';
     }
   }
 
-  fetch('/api/health').then(r => r.ok ? r.json() : null).then(d => {
-    if (d && d.ok) {
-      serverOnline = true;
-      serverCores = d.cores || 8;
-      serverNeural = !!(d.neuralBelief && d.neuralValue);
-      serverModels = Math.max(d.beliefModels || 0, d.valueModels || 0);
-      serverParams = d.totalParams || 0;
-      updateEngineUi();
-      if (G && G.st && G.st.phase === 'over' && !G.lastReport && G.decisions && G.decisions.length) {
-        requestHandAnalysis();
+  const isLocalHost = location.hostname === 'localhost' || location.hostname === '127.0.0.1' || location.hostname === '::1';
+  if (isLocalHost) {
+    fetch('/api/health').then(r => r.ok ? r.json() : null).then(d => {
+      if (d && d.ok) {
+        serverOnline = true;
+        serverCores = d.cores || 8;
+        serverNeural = !!(d.neuralBelief && d.neuralValue);
+        serverModels = Math.max(d.beliefModels || 0, d.valueModels || 0);
+        serverParams = d.totalParams || 0;
+        wasmReadyResolve(false);
+        updateEngineUi();
+        if (G && G.st && G.st.phase === 'over' && !G.lastReport && G.decisions && G.decisions.length) {
+          requestHandAnalysis();
+        }
+      } else {
+        startWasmWorker();
       }
-    }
-  }).catch(() => updateEngineUi());
+    }).catch(() => startWasmWorker());
+  } else {
+    startWasmWorker();
+  }
 
   async function askHouse(v) {
+    const payload = {
+      view: v,
+      mode: (G && G.engineMode) || 'apex',
+      profile: (G && G.oppProfile) || {}
+    };
     if (serverOnline) {
       try {
         const res = await fetch('/api/move', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            view: v,
-            mode: (G && G.engineMode) || 'apex',
-            profile: (G && G.oppProfile) || {}
-          })
+          body: JSON.stringify(payload)
         });
         if (res.ok) {
           const data = await res.json();
@@ -1021,8 +1055,22 @@ dialog.coach[open]{display:flex}
         }
       } catch (e) {
         serverOnline = false;
+        startWasmWorker();
         updateEngineUi();
       }
+    }
+    if (wasmLoading && !wasmOnline && !wasmFailed) {
+      await wasmReadyPromise;
+    }
+    if (wasmOnline) {
+      try {
+        const data = await callWasm('move', payload);
+        if (data && data.action) {
+          lastEngineMeta = data.meta || null;
+          updateEngineUi();
+          return data.action;
+        }
+      } catch (e) {}
     }
     return new Promise(res => {
       if (!worker) return setTimeout(() => res(local()(v)), 30);
@@ -1045,39 +1093,51 @@ dialog.coach[open]{display:flex}
   }
 
   async function requestHandAnalysis() {
-    if (!serverOnline || !G || !G.decisions || !G.decisions.length || G.lastReport || coachLoading) return;
+    if (!G || !G.decisions || !G.decisions.length || G.lastReport || coachLoading) return;
+    if (!engineAvailable()) {
+      if (wasmLoading) {
+        const ok = await wasmReadyPromise;
+        if (!ok) return;
+      } else {
+        return;
+      }
+    }
     const myGen = gen;
     coachLoading = true;
     render();
     try {
-      const res = await fetch('/api/analyze-hand', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          decisions: G.decisions,
-          profile: G.oppProfile || defaultOppProfile()
-        })
-      });
-      if (res.ok && myGen === gen) {
-        const rep = await res.json();
-        if (rep && Array.isArray(rep.moves)) {
-          G.lastReport = rep;
-          G.matchReports = G.matchReports || [];
-          G.matchReports.push({
-            handNum: G.matchReports.length + 1,
-            result: G.st.result ? G.st.result.type : 'over',
-            winner: G.st.result ? G.st.result.winner : -1,
-            points: G.st.result ? (G.st.result.points || 0) : 0,
-            accuracyPct: rep.accuracyPct,
-            blunders: rep.blunders,
-            mistakes: rep.mistakes,
-            inaccuracies: rep.inaccuracies,
-            totalPtsLoss: rep.totalPtsLoss,
-            totalWinLossPct: rep.totalWinLossPct,
-            moves: rep.moves.filter(m => m.severity === 'blunder' || m.severity === 'mistake' || m.severity === 'inaccuracy')
-          });
-          save();
-        }
+      const payload = {
+        decisions: G.decisions,
+        profile: G.oppProfile || defaultOppProfile()
+      };
+      let rep = null;
+      if (serverOnline) {
+        const res = await fetch('/api/analyze-hand', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (res.ok) rep = await res.json();
+      } else if (wasmOnline) {
+        rep = await callWasm('analyze', payload);
+      }
+      if (rep && myGen === gen && Array.isArray(rep.moves)) {
+        G.lastReport = rep;
+        G.matchReports = G.matchReports || [];
+        G.matchReports.push({
+          handNum: G.matchReports.length + 1,
+          result: G.st.result ? G.st.result.type : 'over',
+          winner: G.st.result ? G.st.result.winner : -1,
+          points: G.st.result ? (G.st.result.points || 0) : 0,
+          accuracyPct: rep.accuracyPct,
+          blunders: rep.blunders,
+          mistakes: rep.mistakes,
+          inaccuracies: rep.inaccuracies,
+          totalPtsLoss: rep.totalPtsLoss,
+          totalWinLossPct: rep.totalWinLossPct,
+          moves: rep.moves.filter(m => m.severity === 'blunder' || m.severity === 'mistake' || m.severity === 'inaccuracy')
+        });
+        save();
       }
     } catch (e) {}
     coachLoading = false;
@@ -1366,7 +1426,6 @@ dialog.coach[open]{display:flex}
     el.classList.toggle('sel', !!o.sel);
     el.classList.toggle('fresh', !!o.fresh);
     el.classList.toggle('flat', !!o.flat);
-    el.classList.toggle('meld', !!o.meld);
     el.classList.toggle('grab', !!o.grab);
     el.classList.toggle('drag', !!o.held);
     if (o.live || o.grab) {
@@ -1388,16 +1447,6 @@ dialog.coach[open]{display:flex}
     const suit = (c / 13) | 0;
     const red = suit === 1 || suit === 2;
     return '<span class="cpill' + (red ? ' red' : '') + (isTop ? ' top' : '') + '">' + nm(c) + '</span>';
-  }
-
-  // Engine labels name cards as text ("Discard 7♥"); tint the red suits like the hand list.
-  function chips(s) {
-    return esc(s).replace(/(?:10|[2-9AJQK])([♠♥♦♣])/g, (m, su) => '<span class="cpill' + (su === '♥' || su === '♦' ? ' red' : '') + '">' + m + '</span>');
-  }
-
-  function accuracyRing(pct, label) {
-    const p = Math.max(0, Math.min(100, Number(pct) || 0));
-    return '<div class="cstat"><small>' + label + ' accuracy</small><strong>' + p.toFixed(1) + '%</strong></div>';
   }
 
   function renderCoachDialog() {
@@ -1442,14 +1491,14 @@ dialog.coach[open]{display:flex}
       const sortedCats = Object.entries(cats).sort((a, b) => b[1].pts - a[1].pts);
       const maxPts = sortedCats.length ? Math.max(1, sortedCats[0][1].pts) : 1;
 
-      let html = '<div class="coach-hero">' + accuracyRing(avgAcc, 'Match') + '<div class="coach-summary">'
-        + '<div class="cstat"><small>Hands Audited</small><strong>' + reps.length + '</strong><span class="sub">this match</span></div>'
-        + '<div class="cstat"><small>Errors</small><strong>' + (totB + totM + totI) + '</strong><span class="sub">' + totB + ' blunder · ' + totM + ' mistake · ' + totI + ' inacc.</span></div>'
+      let html = '<div class="coach-summary">'
+        + '<div class="cstat"><small>Match Accuracy</small><strong>' + avgAcc.toFixed(1) + '%</strong><span class="sub">' + reps.length + ' hand' + (reps.length === 1 ? '' : 's') + '</span></div>'
+        + '<div class="cstat"><small>Errors</small><strong>' + (totB + totM + totI) + '</strong><span class="sub">' + totB + 'B · ' + totM + 'M · ' + totI + 'I</span></div>'
         + '<div class="cstat"><small>Total EV Lost</small><strong>-' + totPts.toFixed(1) + '</strong><span class="sub">expected pts</span></div>'
-        + '</div></div>';
+        + '</div>';
 
       if (sortedCats.length) {
-        html += '<h3>Ranked Leaks This Match</h3>';
+        html += '<h3 style="margin:6px 0 10px;font-weight:500;font-size:18px">Ranked Leaks This Match</h3>';
         for (const [k, v] of sortedCats) {
           const pct = Math.min(100, (v.pts / maxPts) * 100);
           html += '<div class="leak-row"><div><b>' + esc(catNames[k] || k) + '</b> <span class="mmeta">(' + v.count + 'x)</span></div>'
@@ -1460,7 +1509,7 @@ dialog.coach[open]{display:flex}
         html += '<div class="coach-headline">Spotless match so far — zero exploitable mistakes recorded!</div>';
       }
 
-      html += '<h3>Hand-by-Hand Log</h3>';
+      html += '<h3 style="margin:14px 0 8px;font-weight:500;font-size:18px">Hand-by-Hand Log</h3>';
       for (const r of reps.slice().reverse()) {
         const errs = r.blunders + r.mistakes + r.inaccuracies;
         const outcome = r.result === 'void' ? 'Void' : ((r.winner === YOU ? 'Won +' : 'Lost -') + r.points + ' (' + r.result + ')');
@@ -1485,12 +1534,12 @@ dialog.coach[open]{display:flex}
     const errs = rep.moves.filter(m => m.severity === 'blunder' || m.severity === 'mistake' || m.severity === 'inaccuracy');
     const shown = coachFilter === 'mistakes' ? errs : rep.moves;
 
-    let html = '<div class="coach-hero">' + accuracyRing(rep.accuracyPct, 'Hand') + '<div class="coach-summary">'
-      + '<div class="cstat"><small>Decisions</small><strong>' + rep.decisionsAnalyzed + '</strong><span class="sub">audited this hand</span></div>'
+    let html = '<div class="coach-summary">'
+      + '<div class="cstat"><small>Hand Accuracy</small><strong>' + rep.accuracyPct.toFixed(1) + '%</strong><span class="sub">' + rep.decisionsAnalyzed + ' decisions</span></div>'
       + '<div class="cstat"><small>Blunders / Mistakes</small><strong>' + rep.blunders + ' / ' + rep.mistakes + '</strong><span class="sub">' + rep.inaccuracies + ' inaccurac' + (rep.inaccuracies === 1 ? 'y' : 'ies') + '</span></div>'
       + '<div class="cstat"><small>EV Left on Table</small><strong>-' + rep.totalPtsLoss.toFixed(1) + ' pts</strong><span class="sub">-' + rep.totalWinLossPct.toFixed(1) + '% match equity</span></div>'
-      + '<div class="cstat"><small>Biggest Leak</small><strong class="txt">' + esc(rep.topLeak) + '</strong></div>'
-      + '</div></div>';
+      + '<div class="cstat"><small>Biggest Leak</small><strong style="font-size:15px;line-height:1.25;margin-top:4px">' + esc(rep.topLeak) + '</strong></div>'
+      + '</div>';
 
     html += '<div class="coach-headline">' + esc(rep.headline) + '</div>';
     html += '<div class="coach-bar">'
@@ -1512,19 +1561,18 @@ dialog.coach[open]{display:flex}
           : (m.severity === 'best' ? 'Optimal' : 'Near-optimal');
         const handHtml = (m.hand || []).slice().sort((a, b) => (a % 13) - (b % 13) || a - b).map(c => cardPill(c, false)).join('');
         const altsHtml = (m.alternatives && m.alternatives.length > 1)
-          ? '<div class="malts"><span>Top engine lines</span>' + m.alternatives.map((a, idx) => '<span>#' + (idx + 1) + ' ' + chips(a.label) + ' (' + a.winPct.toFixed(1) + '% / ' + (a.evPts >= 0 ? '+' : '') + a.evPts.toFixed(1) + ' pts)</span>').join('') + '</div>'
+          ? '<div class="malts"><span>Top engine lines:</span>' + m.alternatives.map((a, idx) => '<span>#' + (idx + 1) + ' ' + esc(a.label) + ' (' + a.winPct.toFixed(1) + '% / ' + (a.evPts >= 0 ? '+' : '') + a.evPts.toFixed(1) + ' pts)</span>').join('') + '</div>'
           : '';
         html += '<article class="mcard ' + esc(m.severity) + '">'
           + '<div class="mhead"><div><span class="sev ' + esc(m.severity) + '">' + esc(m.severity) + '</span><span class="mmeta">Turn ' + m.turn + ' · ' + phaseName + ' · ' + m.stockLeft + ' in stock' + (m.oppEstDw ? ' · House est. ~' + m.oppEstDw.toFixed(0) + ' dw' : '') + '</span></div>'
           + '<span class="mloss">' + lossTxt + '</span></div>'
           + '<h4 class="mtitle">' + esc(m.title) + '</h4>'
           + '<div class="mcompare">'
-          + '<div class="mpick"><small>You played</small><b>' + chips(m.chosenLabel) + '</b>' + (m.phase !== 'layout' ? '<span>' + m.chosenWinPct.toFixed(1) + '% match win · ' + (m.chosenEvPts >= 0 ? '+' : '') + m.chosenEvPts.toFixed(1) + ' EV pts</span>' : '') + '</div>'
-          + '<span class="mvs" aria-hidden="true">→</span>'
-          + '<div class="mpick bestpick"><small>Engine best</small><b>' + chips(m.bestLabel) + '</b>' + (m.phase !== 'layout' ? '<span>' + m.bestWinPct.toFixed(1) + '% match win · ' + (m.bestEvPts >= 0 ? '+' : '') + m.bestEvPts.toFixed(1) + ' EV pts</span>' : '') + '</div>'
+          + '<div class="mpick"><small>You played</small><b>' + esc(m.chosenLabel) + '</b>' + (m.phase !== 'layout' ? '<span>' + m.chosenWinPct.toFixed(1) + '% match win · ' + (m.chosenEvPts >= 0 ? '+' : '') + m.chosenEvPts.toFixed(1) + ' EV pts</span>' : '') + '</div>'
+          + '<div class="mpick bestpick"><small>Apex best move</small><b>' + esc(m.bestLabel) + '</b>' + (m.phase !== 'layout' ? '<span>' + m.bestWinPct.toFixed(1) + '% match win · ' + (m.bestEvPts >= 0 ? '+' : '') + m.bestEvPts.toFixed(1) + ' EV pts</span>' : '') + '</div>'
           + '</div>'
           + '<p class="mexp">' + esc(m.explanation) + '</p>'
-          + '<div class="mhand"><span>Hand</span>' + handHtml + '<span style="margin-left:8px">Top discard</span>' + cardPill(m.topPile, true) + '</div>'
+          + '<div class="mhand"><span>Hand:</span>' + handHtml + '<span style="margin-left:6px">Top discard:</span>' + cardPill(m.topPile, true) + '</div>'
           + altsHtml
           + '</article>';
       }
@@ -1617,27 +1665,12 @@ dialog.coach[open]{display:flex}
     if (over) say.innerHTML = verdict();
     else say.textContent = [G.msg, prompt()].filter(Boolean).join(' ');
 
-    let dwN = null, dwNote = '';
-    if (over) dwN = st.result.type === 'void' ? null : st.result.dw[YOU];
-    else if (G.dealt < 21) dwN = null;
-    else if (hand.length === 10) { dwN = deadwoodNow(-1); dwNote = G.manual ? 'as arranged' : ''; }
-    else if (G.sel >= 0) { dwN = deadwoodNow(G.sel); dwNote = 'without it'; }
-    const dwEl = $('dw'), dwKey = dwN + '|' + dwNote;
-    if (dwEl.dataset.key !== dwKey) {
-      dwEl.dataset.key = dwKey;
-      dwEl.innerHTML = dwN === null ? '' : '<span>Deadwood</span><b>' + dwN + '</b>' + (dwNote ? '<em>' + dwNote + '</em>' : '');
-    }
-    // The count turns green once the hand can knock.
-    dwEl.dataset.state = dwN === null || over ? '' : dwN === 0 ? 'gin' : dwN <= 10 ? 'knock' : '';
-
-    // Dealer pip and whose turn it is. After a hand, G.dealer already names the next dealer.
-    const inPlay = !over && G.dealt === 21;
-    [['You', YOU], ['House', HOUSE]].forEach(([n, p]) => {
-      const pip = $('d' + n);
-      pip.hidden = G.done || G.dealer !== p;
-      pip.textContent = pip.title = over ? 'deals next' : 'dealer';
-      $('p' + n).classList.toggle('turn', inPlay && st.turn === p);
-    });
+    let dw = '';
+    if (over) dw = st.result.type === 'void' ? '' : 'Deadwood ' + st.result.dw[YOU];
+    else if (G.dealt < 21) dw = '';
+    else if (hand.length === 10) dw = 'Deadwood ' + deadwoodNow(-1) + (G.manual ? ' as arranged' : '');
+    else if (G.sel >= 0) dw = 'Deadwood ' + deadwoodNow(G.sel) + ' without it';
+    $('dw').textContent = dw;
     $('sortMode').textContent = G.manual ? 'Sort for me' : 'Arrange it myself';
 
     const btn = (act, text, cls) => '<button type="button" class="btn' + (cls ? ' ' + cls : '') + '" data-act="' + act + '">' + text + '</button>';
@@ -1694,11 +1727,11 @@ dialog.coach[open]{display:flex}
       slots.push({ c: s.c, x: s.x });
       const sel = s.c === G.sel, held = !!drag && drag.moved && drag.c === s.c;
       const rise = held ? ch * 0.24 : sel ? ch * 0.16 : (s.kind === 'laid' ? ch * 0.08 : 0) + (s.kind === 'meld' && !over ? ch * 0.06 : 0) - s.y;
-      put(s.c, { zone: 'you', x: held ? drag.x - T.left : s.x, y: handY - rise, rot: sel || held ? 0 : s.rot, z: held ? 3900 : 300 + k, up: true, sel, held, fresh: s.c === G.fresh && !over, live: canThrow, grab: G.manual && !over && G.dealt === 21, meld: s.kind === 'meld', label: words(s.c) });
+      put(s.c, { zone: 'you', x: held ? drag.x - T.left : s.x, y: handY - rise, rot: sel || held ? 0 : s.rot, z: held ? 3900 : 300 + k, up: true, sel, held, fresh: s.c === G.fresh && !over, live: canThrow, grab: G.manual && !over && G.dealt === 21, label: words(s.c) });
     });
     fan(groupsOf(HOUSE), zo, 0.6, over ? 0.7 : 0.36, over ? 0 : 8, over ? 0 : -1, over ? 0.5 : 0.2).forEach((s, k) => {
       if (pending.has(s.c)) return;
-      put(s.c, { zone: 'house', x: s.x, y: zo.cy + s.y + (s.kind === 'laid' ? ch * 0.06 : 0), rot: s.rot, scale: 0.6, z: 200 + k, up: over || s.kind === 'held', meld: s.kind === 'meld' });
+      put(s.c, { zone: 'house', x: s.x, y: zo.cy + s.y + (s.kind === 'laid' ? ch * 0.06 : 0), rot: s.rot, scale: 0.6, z: 200 + k, up: over || s.kind === 'held' });
     });
 
     if (snap) {
