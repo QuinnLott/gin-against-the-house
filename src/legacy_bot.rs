@@ -328,7 +328,10 @@ pub fn original_house_move(v: &PlayerView, rng: &mut Rng) -> Action {
             };
             st.apply(a);
         }
-        let r = st.result.unwrap();
+        let r = match st.result {
+            Some(r) => r,
+            None => return eq.win_prob(v.score[0], v.score[1], v.dealer == v.me),
+        };
         if r.kind == ResultKind::Void {
             eq.win_prob(v.score[0], v.score[1], v.dealer == v.me)
         } else if r.winner == v.me {

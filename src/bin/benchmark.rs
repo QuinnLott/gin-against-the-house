@@ -122,7 +122,13 @@ fn run_match_series(bot_a: BotKind, bot_b: BotKind, matches: usize, seed: u64) -
                             g.act(act).expect("legal bot move");
                         }
                         st_out.hands += 1;
-                        let r = g.result.unwrap();
+                        let r = g.result.unwrap_or(gin_house::game::HandResult {
+                            kind: ResultKind::Void,
+                            winner: 0,
+                            knocker: 0,
+                            points: 0,
+                            dw: [0, 0],
+                        });
                         match r.kind {
                             ResultKind::Void => {
                                 st_out.voids += 1;

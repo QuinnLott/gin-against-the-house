@@ -820,7 +820,13 @@ fn run_gatekeeper(
                             g.act(act).expect("legal move");
                         }
                         hands += 1;
-                        let r = g.result.unwrap();
+                        let r = g.result.unwrap_or(gin_house::game::HandResult {
+                            kind: ResultKind::Void,
+                            winner: 0,
+                            knocker: 0,
+                            points: 0,
+                            dw: [0, 0],
+                        });
                         if r.kind != ResultKind::Void {
                             let signed = if r.winner == 0 { r.points } else { -r.points };
                             net += signed as i64;
@@ -1057,6 +1063,29 @@ fn main() {
     let mut replay_b: Vec<BeliefSample> = Vec::new();
     let mut replay_v: Vec<ValueSample> = Vec::new();
     let max_replay = 1_400_000usize;
+
+    // Optional rebel-only mode: starts from already-trained models/belief_apex.bin & models/value_apex.bin
+    // and seeds the sliding replay buffer with a fast anchor batch before entering Gen 1..=rebel_gens!
+    if mode == "rebel" {
+        let bn_arc = Arc::new(champ_belief.clone());
+        let t0 = Instant::now();
+        let (b_seed, v_seed) = generate_bootstrap_data(60_000, 100_777, Some(&bn_arc));
+        replay_b.extend(b_seed.into_iter().take(250_000));
+        replay_v.extend(v_seed.into_iter().take(250_000));
+        log_line(&format!(
+            "[rebel resume] Seeded replay buffer ({} belief, {} value) in {:.1}s",
+            replay_b.len(), replay_v.len(), t0.elapsed().as_secs_f64()
+        ));
+        let mut cfg_g0 = SearchConfig::tournament();
+        cfg_g0.belief_net_override = Some(bn_arc);
+        cfg_g0.value_net_override = Some(Arc::new(champ_value.clone()));
+        let tg = Instant::now();
+        let (aw, bw, h, mean, se, ag, bg, au, bu) = run_gatekeeper(&cfg_g0, None, gate_matches, 4001);
+        log_line(&format!(
+            "[Gen 0 Gatekeeper] vs Original House: {}-{} ({:.1}%) | {} hands | {:+.2}±{:.2} pts/h (z={:+.2}) | Gins {}:{} | UC {}:{} [{:.1}s]",
+            aw, bw, 100.0 * aw as f64 / (aw + bw).max(1) as f64, h, mean, se, mean / se.max(1e-9), ag, bg, au, bu, tg.elapsed().as_secs_f64()
+        ));
+    }
 
     // Gen 0: Massive Bootstrap Training (or Export Shards for DarkSoul GPU!)
     if mode == "full" || mode == "bootstrap" || mode == "export" {
