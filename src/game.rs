@@ -94,7 +94,7 @@ pub struct PlayerView {
 impl PlayerView {
     #[inline]
     pub fn top_pile(&self) -> u8 {
-        *self.pile.last().expect("pile non-empty")
+        *self.pile.last().unwrap_or(&self.up)
     }
 }
 
