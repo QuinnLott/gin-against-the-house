@@ -76,15 +76,80 @@ pub fn sgemm(
 
     #[cfg(not(target_os = "macos"))]
     {
-        for i in 0..m {
-            for j in 0..n {
-                let mut sum = 0.0f32;
-                for p in 0..k {
-                    let av = if trans_a { a[p * lda + i] } else { a[i * lda + p] };
-                    let bv = if trans_b { b[j * ldb + p] } else { b[p * ldb + j] };
-                    sum += av * bv;
+        if !trans_a && trans_b {
+            let k8 = k & !7;
+            for i in 0..m {
+                let a_row = &a[i * lda..i * lda + k];
+                let c_row = &mut c[i * ldc..i * ldc + n];
+                let mut j = 0;
+                while j + 4 <= n {
+                    let b0 = &b[j * ldb..j * ldb + k];
+                    let b1 = &b[(j + 1) * ldb..(j + 1) * ldb + k];
+                    let b2 = &b[(j + 2) * ldb..(j + 2) * ldb + k];
+                    let b3 = &b[(j + 3) * ldb..(j + 3) * ldb + k];
+                    let mut acc0 = [0.0f32; 8];
+                    let mut acc1 = [0.0f32; 8];
+                    let mut acc2 = [0.0f32; 8];
+                    let mut acc3 = [0.0f32; 8];
+                    let mut p = 0;
+                    while p < k8 {
+                        for l in 0..8 {
+                            let av = a_row[p + l];
+                            acc0[l] += av * b0[p + l];
+                            acc1[l] += av * b1[p + l];
+                            acc2[l] += av * b2[p + l];
+                            acc3[l] += av * b3[p + l];
+                        }
+                        p += 8;
+                    }
+                    let mut s0 = (acc0[0] + acc0[1]) + (acc0[2] + acc0[3]) + (acc0[4] + acc0[5]) + (acc0[6] + acc0[7]);
+                    let mut s1 = (acc1[0] + acc1[1]) + (acc1[2] + acc1[3]) + (acc1[4] + acc1[5]) + (acc1[6] + acc1[7]);
+                    let mut s2 = (acc2[0] + acc2[1]) + (acc2[2] + acc2[3]) + (acc2[4] + acc2[5]) + (acc2[6] + acc2[7]);
+                    let mut s3 = (acc3[0] + acc3[1]) + (acc3[2] + acc3[3]) + (acc3[4] + acc3[5]) + (acc3[6] + acc3[7]);
+                    while p < k {
+                        let av = a_row[p];
+                        s0 += av * b0[p];
+                        s1 += av * b1[p];
+                        s2 += av * b2[p];
+                        s3 += av * b3[p];
+                        p += 1;
+                    }
+                    c_row[j] = alpha * s0 + beta * c_row[j];
+                    c_row[j + 1] = alpha * s1 + beta * c_row[j + 1];
+                    c_row[j + 2] = alpha * s2 + beta * c_row[j + 2];
+                    c_row[j + 3] = alpha * s3 + beta * c_row[j + 3];
+                    j += 4;
                 }
-                c[i * ldc + j] = alpha * sum + beta * c[i * ldc + j];
+                while j < n {
+                    let b_row = &b[j * ldb..j * ldb + k];
+                    let mut acc = [0.0f32; 8];
+                    let mut p = 0;
+                    while p < k8 {
+                        for l in 0..8 {
+                            acc[l] += a_row[p + l] * b_row[p + l];
+                        }
+                        p += 8;
+                    }
+                    let mut sum = (acc[0] + acc[1]) + (acc[2] + acc[3]) + (acc[4] + acc[5]) + (acc[6] + acc[7]);
+                    while p < k {
+                        sum += a_row[p] * b_row[p];
+                        p += 1;
+                    }
+                    c_row[j] = alpha * sum + beta * c_row[j];
+                    j += 1;
+                }
+            }
+        } else {
+            for i in 0..m {
+                for j in 0..n {
+                    let mut sum = 0.0f32;
+                    for p in 0..k {
+                        let av = if trans_a { a[p * lda + i] } else { a[i * lda + p] };
+                        let bv = if trans_b { b[j * ldb + p] } else { b[p * ldb + j] };
+                        sum += av * bv;
+                    }
+                    c[i * ldc + j] = alpha * sum + beta * c[i * ldc + j];
+                }
             }
         }
     }
@@ -292,12 +357,22 @@ impl Mlp {
         let n_layers = self.layers.len();
         for (li, l) in self.layers.iter().enumerate() {
             let is_last = li + 1 == n_layers;
-            // Matrix-vector multiply via tight dot products (auto-vectorized to NEON FMA!)
+            // Matrix-vector multiply via 8-wide lane accumulators (auto-vectorized to AVX2/NEON FMA!)
+            let in8 = l.in_dim & !7;
             for o in 0..l.out_dim {
                 let row = &l.w[o * l.in_dim..(o + 1) * l.in_dim];
-                let mut sum = l.b[o];
-                for i in 0..l.in_dim {
+                let mut acc = [0.0f32; 8];
+                let mut i = 0;
+                while i < in8 {
+                    for lane in 0..8 {
+                        acc[lane] += row[i + lane] * buf_a[i + lane];
+                    }
+                    i += 8;
+                }
+                let mut sum = l.b[o] + (acc[0] + acc[1]) + (acc[2] + acc[3]) + (acc[4] + acc[5]) + (acc[6] + acc[7]);
+                while i < l.in_dim {
                     sum += row[i] * buf_a[i];
+                    i += 1;
                 }
                 if is_last {
                     buf_b[o] = sum;
