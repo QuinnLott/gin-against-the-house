@@ -1,0 +1,27 @@
+[package]
+name = "gin-against-the-house"
+version = "1.0.0"
+edition = "2021"
+description = "Localhost Gin Rummy web app powered by an 18-core Bayesian PIMC + 2-ply Apex Rust engine and post-hand mistake coach."
+
+[lib]
+name = "gin_house"
+path = "src/lib.rs"
+
+[[bin]]
+name = "gin-server"
+path = "src/bin/server.rs"
+
+[[bin]]
+name = "gin-benchmark"
+path = "src/bin/benchmark.rs"
+
+[[bin]]
+name = "gin-tune"
+path = "src/bin/tune.rs"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"

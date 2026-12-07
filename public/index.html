@@ -1,0 +1,1736 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gin Against the House</title>
+<link href="https://fonts.googleapis.com/css2?family=Spectral:ital,wght@0,400;0,500;0,600;1,400;1,500&display=swap" rel="stylesheet">
+<style>
+:root{
+  /* One felt color, tone on tone. The cards are the only other color on the table. */
+  --felt:#1e5f47; --deep:#103427; --ink:#f1f6f0; --ink2:rgba(241,246,240,.72); --ink3:rgba(241,246,240,.46); --line:rgba(241,246,240,.17);
+  --serif:"Spectral","Iowan Old Style","Palatino Linotype",Georgia,serif;
+  --cw:clamp(52px,min(20.5vw,15.2vh),136px); --ch:calc(var(--cw)*1.4); color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--deep);color:var(--ink);font:400 17px/1.35 var(--serif);-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
+button{font:inherit;color:inherit;cursor:pointer}
+:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.table{position:relative;min-height:100%;display:grid;grid-template-rows:auto auto 1fr auto auto auto;justify-items:center;padding:16px 16px 22px;overflow:hidden;
+  background:
+    radial-gradient(120% 85% at 50% 42%,rgba(255,255,255,.09),rgba(255,255,255,0) 46%,rgba(0,0,0,.4) 100%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .5 0'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='.5'/%3E%3C/svg%3E"),
+    var(--felt)}
+.table::before{content:"";position:absolute;inset:7px;border:1px solid var(--line);border-radius:24px;pointer-events:none}
+.bar{width:min(100%,1040px);display:flex;justify-content:space-between;align-items:flex-start;padding:2px 8px 0}
+.score{display:grid;grid-template-columns:auto auto;justify-content:start;column-gap:8px;align-items:baseline;font-size:16px;color:var(--ink2)}
+.score b{font-weight:600;font-size:23px;color:var(--ink);font-feature-settings:"lnum","tnum"}
+.score .track{grid-column:1/-1;display:block;width:clamp(84px,24vw,190px);height:2px;margin-top:5px;background:var(--line)}
+.score .track i{display:block;height:100%;width:0;background:var(--ink);transition:width .7s}
+.score.right{justify-content:end}
+.score.right .track i{margin-left:auto}
+.link{background:none;border:0;padding:5px 8px;font-size:15px;color:var(--ink2);text-decoration:underline;text-decoration-color:var(--ink3);text-underline-offset:4px}
+.zone{pointer-events:none}
+#zHouse{width:min(100%,1040px);height:calc(var(--ch)*.62);margin-top:12px}
+.mid{display:flex;gap:calc(var(--cw)*.6);align-self:center;padding:10px 0 2px}
+.spot{display:grid;justify-items:center;gap:9px}
+.spot .zone{width:var(--cw);height:var(--ch);border-radius:calc(var(--cw)*.05);outline:1px solid var(--line);outline-offset:5px;transition:outline-color .3s}
+.spot .zone.live{outline-color:rgba(241,246,240,.7)}
+.cap{min-height:26px;padding:2px 6px;background:none;border:0;font-size:14px;color:var(--ink3);font-feature-settings:"lnum"}
+button.cap{text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:4px}
+#say{margin:8px 0 4px;min-height:2.75em;max-width:min(94%,46ch);text-align:center;font-style:italic;text-wrap:balance}
+#say b{display:block;font-weight:500;font-size:clamp(23px,5.6vw,31px);line-height:1.15;margin-bottom:5px}
+#say span{color:var(--ink2)}
+#zHand{width:min(100%,1040px);height:calc(var(--ch)*1.2)}
+.foot{width:min(100%,560px);display:grid;grid-template-columns:1fr;gap:4px;margin-top:14px;padding:0 4px}
+.dwrow{display:flex;justify-content:space-between;align-items:baseline;gap:12px;min-height:28px}
+.dwrow .link{padding:2px 0}
+#dw{font-size:16px;color:var(--ink2);font-feature-settings:"lnum"}
+#acts{display:flex;gap:10px;justify-content:flex-end;min-height:48px}
+@media (min-width:600px){.foot{grid-template-columns:1fr auto;align-items:center}}
+.btn{min-height:46px;padding:9px 18px;border-radius:999px;border:1px solid rgba(241,246,240,.5);background:transparent;font-weight:500;font-size:16px;color:var(--ink);white-space:nowrap}
+.btn.pri{background:var(--ink);border-color:var(--ink);color:var(--deep)}
+#cards{position:absolute;inset:0;pointer-events:none}
+.card{position:absolute;left:0;top:0;width:var(--cw);height:var(--ch);pointer-events:auto;transition:transform .46s cubic-bezier(.2,.85,.25,1)}
+.card.live{cursor:pointer}
+.card.grab{touch-action:none;cursor:grab}
+.card.drag{transition:none;cursor:grabbing}
+.inner{position:absolute;inset:0;transform:perspective(900px) rotateY(180deg);transform-style:preserve-3d;transition:transform .42s cubic-bezier(.3,.7,.3,1)}
+.card.up .inner{transform:perspective(900px) rotateY(0deg)}
+.face,.rear{position:absolute;inset:0;display:block;width:100%;height:100%;border-radius:calc(var(--cw)*.05);backface-visibility:hidden;-webkit-backface-visibility:hidden;background-color:#fff;box-shadow:0 1px 1.5px rgba(0,0,0,.42),0 3px 9px rgba(0,0,0,.22);transition:box-shadow .3s}
+.rear{background:#fff url(cards/back.svg) center/100% 100% no-repeat;transform:rotateY(180deg)}
+.card.flat .face,.card.flat .rear{box-shadow:none}
+.card.sel .face{box-shadow:0 2px 3px rgba(0,0,0,.4),0 16px 24px rgba(0,0,0,.36)}
+@media (hover:hover){.card.live:hover .face,.card.live:hover .rear{box-shadow:0 2px 3px rgba(0,0,0,.42),0 10px 18px rgba(0,0,0,.34)}}
+.card.fresh::after{content:"";position:absolute;left:50%;top:calc(var(--ch)*-.085);width:6px;height:6px;margin-left:-3px;border-radius:50%;background:var(--ink)}
+.card:focus-visible{outline:0}
+.card:focus-visible .face{outline:3px solid var(--ink);outline-offset:2px}
+.snap .card,.snap .inner{transition:none}
+</style>
+<main class="table" id="table">
+  <header class="bar">
+    <div class="score"><span>You</span><b id="sYou">0</b><i class="track"><i id="tYou"></i></i></div>
+    <div class="bar-mid">
+      <button class="link" id="openRules" type="button">Rules</button>
+      <button class="link engine-pill" id="openCoachTop" type="button" hidden>Mistakes</button>
+      <span class="engine-badge" id="engineBadge" title="Local Rust Apex Engine">Apex</span>
+    </div>
+    <div class="score right"><span>House</span><b id="sHouse">0</b><i class="track"><i id="tHouse"></i></i></div>
+  </header>
+  <div class="zone" id="zHouse"></div>
+  <div class="mid">
+    <div class="spot"><div class="zone" id="zStock"></div><span class="cap" id="capStock"></span></div>
+    <div class="spot"><div class="zone" id="zDiscard"></div><button class="cap" id="capPile" type="button"></button></div>
+  </div>
+  <p id="say" aria-live="polite"></p>
+  <div class="zone" id="zHand"></div>
+  <div class="foot"><div class="dwrow"><span id="dw"></span><button class="link" id="sortMode" type="button"></button></div><div id="acts"></div></div>
+  <div id="cards"></div>
+</main>
+
+<style>
+.bar-mid{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:center}
+.engine-badge{font-size:12px;letter-spacing:.04em;text-transform:uppercase;padding:3px 9px;border-radius:999px;border:1px solid var(--line);color:var(--ink2);font-feature-settings:"lnum","tnum"}
+.engine-badge.live{border-color:rgba(140,224,168,.45);color:#c9f5d7;background:rgba(140,224,168,.08)}
+.engine-pill{color:#f5d58b;text-decoration-color:rgba(245,213,139,.45)}
+#say .coach-note{display:block;margin-top:6px;font-style:normal;font-size:14px;color:var(--ink2)}
+.btn.warn{border-color:rgba(245,213,139,.65);color:#fae2a8}
+.btn.good{border-color:rgba(140,224,168,.55);color:#c9f5d7}
+dialog{max-width:min(94vw,540px);padding:22px 22px 18px;border:1px solid var(--line);border-radius:18px;background:var(--deep);color:var(--ink);font-size:16px;line-height:1.5;box-shadow:0 24px 60px rgba(0,0,0,.55)}
+dialog::backdrop{background:rgba(6,20,15,.68);backdrop-filter:blur(2px)}
+dialog h2{margin:0 0 10px;font-weight:500;font-size:24px}
+dialog p{margin:0 0 12px;color:var(--ink2)}
+dialog .row{display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;margin-top:18px}
+.engine-box{margin:14px 0 4px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:rgba(255,255,255,.03)}
+.engine-box label{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:15px;color:var(--ink)}
+.engine-box select{background:var(--deep);color:var(--ink);border:1px solid rgba(241,246,240,.35);border-radius:8px;padding:5px 10px;font:inherit;font-size:14px}
+.engine-telemetry{margin-top:8px;font-size:13px;color:var(--ink3);font-feature-settings:"lnum","tnum"}
+
+/* Post-Hand Mistake Coach Dialog */
+dialog.coach{width:min(95vw,760px);max-width:760px;max-height:min(88vh,820px);padding:0;overflow:hidden;display:none;flex-direction:column}
+dialog.coach[open]{display:flex}
+.coach-head{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:18px 22px 14px;border-bottom:1px solid var(--line)}
+.coach-head h2{margin:0;font-size:23px}
+.coach-tabs{display:flex;gap:8px;align-items:center}
+.ctab{background:none;border:1px solid transparent;border-radius:999px;padding:5px 13px;font-size:14px;color:var(--ink2)}
+.ctab.on{border-color:rgba(241,246,240,.4);background:rgba(241,246,240,.08);color:var(--ink)}
+.coach-body{padding:16px 22px 20px;overflow-y:auto;flex:1;min-height:0}
+.coach-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:14px}
+.cstat{padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:rgba(255,255,255,.03)}
+.cstat small{display:block;font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--ink3)}
+.cstat strong{display:block;margin-top:2px;font-size:22px;font-weight:600;color:var(--ink);font-feature-settings:"lnum","tnum"}
+.cstat .sub{font-size:13px;color:var(--ink2)}
+.coach-headline{padding:11px 14px;border-radius:12px;border:1px solid var(--line);background:rgba(241,246,240,.04);color:var(--ink);font-size:15px;margin-bottom:14px}
+.coach-bar{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap}
+.coach-filter{display:flex;gap:6px}
+.mcard{border:1px solid var(--line);border-radius:14px;padding:14px 15px;margin-bottom:11px;background:rgba(255,255,255,.025)}
+.mcard.blunder{border-color:rgba(244,114,114,.55);background:rgba(244,114,114,.06)}
+.mcard.mistake{border-color:rgba(246,166,104,.5);background:rgba(246,166,104,.055)}
+.mcard.inaccuracy{border-color:rgba(243,210,118,.42);background:rgba(243,210,118,.045)}
+.mcard.best,.mcard.good{border-color:rgba(140,224,168,.25)}
+.mhead{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px}
+.mmeta{font-size:13px;color:var(--ink3);font-feature-settings:"lnum"}
+.sev{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;margin-right:6px}
+.sev.blunder{background:rgba(244,114,114,.22);color:#ffb3b3;border:1px solid rgba(244,114,114,.5)}
+.sev.mistake{background:rgba(246,166,104,.22);color:#ffd0a6;border:1px solid rgba(246,166,104,.45)}
+.sev.inaccuracy{background:rgba(243,210,118,.2);color:#fae5a5;border:1px solid rgba(243,210,118,.42)}
+.sev.good,.sev.best{background:rgba(140,224,168,.16);color:#c9f5d7;border:1px solid rgba(140,224,168,.38)}
+.mloss{font-size:13px;font-weight:600;color:#ffb9a6;font-feature-settings:"lnum","tnum"}
+.mcard.best .mloss,.mcard.good .mloss{color:#a8e8be}
+.mtitle{font-size:17px;font-weight:600;color:var(--ink);margin:0 0 8px}
+.mcompare{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:9px}
+@media (max-width:520px){.mcompare{grid-template-columns:1fr}}
+.mpick{padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:rgba(0,0,0,.16);font-size:14px}
+.mpick.bestpick{border-color:rgba(140,224,168,.38);background:rgba(140,224,168,.07)}
+.mpick small{display:block;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--ink3)}
+.mpick b{display:block;font-weight:600;color:var(--ink);margin-top:1px}
+.mpick span{font-size:12px;color:var(--ink2);font-feature-settings:"lnum","tnum"}
+.mexp{margin:0 0 9px;font-size:14.5px;color:var(--ink2);line-height:1.48}
+.mhand{display:flex;flex-wrap:wrap;gap:4px;align-items:center;font-size:12px;color:var(--ink3)}
+.cpill{display:inline-flex;align-items:center;padding:2px 6px;border-radius:5px;background:rgba(241,246,240,.92);color:#14231c;font-weight:600;font-size:12px;line-height:1.2;font-feature-settings:"lnum"}
+.cpill.red{color:#a81c28}
+.cpill.top{background:rgba(243,210,118,.95);color:#1b1a10}
+.malts{margin-top:8px;padding-top:7px;border-top:1px dashed var(--line);font-size:12.5px;color:var(--ink3);display:flex;flex-wrap:wrap;gap:10px}
+.leak-row{display:grid;grid-template-columns:1fr auto;gap:8px;align-items:center;padding:10px 12px;border:1px solid var(--line);border-radius:10px;margin-bottom:8px;background:rgba(255,255,255,.025)}
+.leak-bar{grid-column:1/-1;height:5px;border-radius:99px;background:var(--line);overflow:hidden}
+.leak-bar i{display:block;height:100%;background:linear-gradient(90deg,#f3c969,#f26b6b)}
+.coach-foot{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 22px 16px;border-top:1px solid var(--line)}
+</style>
+<dialog id="rules">
+  <h2>Rules at this table</h2>
+  <p>Knock with 10 or less in deadwood. Gin scores 25 plus the other hand's deadwood. An undercut scores 25 plus the difference. Aces are low, the winner of a hand deals the next, and the first to 100 takes the match.</p>
+  <p>Tap the stock or the top discard to draw. Tap a card to lift it, then tap it again to throw it. The count under the discards opens the pile so you can read what has gone.</p>
+  <p>You arrange your own hand: drag a card to move it. Only cards you have put side by side count as a meld, and a knock scores the melds as you laid them out. Choose Sort for me to hand that job back.</p>
+  <p>The House never sees your cards. Powered by a multi-threaded Rust Apex engine, it builds a calibrated Bayesian belief over your hand from every pickup, discard, and pass, evaluates joint 2-ply plans and exact knock showdowns across tens of thousands of worlds, and audits your mistakes after every hand.</p>
+  <div class="engine-box">
+    <label for="engineMode">
+      <span>House Engine</span>
+      <select id="engineMode">
+        <option value="apex">Apex Grandmaster (Rust Multi-Core)</option>
+        <option value="original">Original House (Legacy makeBot)</option>
+      </select>
+    </label>
+    <div class="engine-telemetry" id="engineTelemetry">Connecting to local Apex server…</div>
+  </div>
+  <p style="margin-top:12px">Card faces by Adrian Kennard, released to the public domain.</p>
+  <div class="row"><button class="btn" type="button" id="reset">Start a new match</button><button class="btn pri" type="button" id="closeRules">Back to the table</button></div>
+</dialog>
+
+<dialog id="coachDialog" class="coach">
+  <div class="coach-head">
+    <h2>House Post-Mortem</h2>
+    <div class="coach-tabs">
+      <button class="ctab on" type="button" data-ctab="hand">This Hand</button>
+      <button class="ctab" type="button" data-ctab="match">Match Leaks</button>
+    </div>
+  </div>
+  <div class="coach-body" id="coachBody"></div>
+  <div class="coach-foot">
+    <span class="mmeta" id="coachFootMeta"></span>
+    <button class="btn pri" type="button" id="closeCoach">Back to the table</button>
+  </div>
+</dialog>
+
+<script id="core">
+(function (root) {
+  'use strict';
+
+  const PTS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 10, 10, 10];
+  const RANKS = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
+  const SUITS = ['♠', '♥', '♦', '♣'];
+  const pts = c => PTS[c % 13];
+  const cardName = c => RANKS[c % 13] + SUITS[(c / 13) | 0];
+
+  const POS = new Int8Array(52).fill(-1);
+  const MM = new Int32Array(128);
+  const MV = new Int32Array(128);
+  const TMP = new Int32Array(12);
+  let MN = 0;
+
+  function buildMelds(h, n) {
+    MN = 0;
+    for (let i = 0; i < n; i++) POS[h[i]] = i;
+    for (let s = 0; s < 52; s += 13) {
+      let r = 0;
+      while (r < 13) {
+        if (POS[s + r] < 0) { r++; continue; }
+        let e = r;
+        while (e < 12 && POS[s + e + 1] >= 0) e++;
+        for (let a = r; a + 2 <= e; a++) {
+          let m = (1 << POS[s + a]) | (1 << POS[s + a + 1]);
+          let v = PTS[a] + PTS[a + 1];
+          for (let b = a + 2; b <= e; b++) {
+            m |= 1 << POS[s + b];
+            v += PTS[b];
+            MM[MN] = m;
+            MV[MN++] = v;
+          }
+        }
+        r = e + 1;
+      }
+    }
+    for (let r = 0; r < 13; r++) {
+      let m = 0, k = 0;
+      for (let s = 0; s < 52; s += 13) {
+        const p = POS[s + r];
+        if (p >= 0) { m |= 1 << p; k++; }
+      }
+      if (k < 3) continue;
+      MM[MN] = m;
+      MV[MN++] = k * PTS[r];
+      if (k === 4) {
+        for (let s = 0; s < 52; s += 13) {
+          MM[MN] = m & ~(1 << POS[s + r]);
+          MV[MN++] = 3 * PTS[r];
+        }
+      }
+    }
+    for (let i = 0; i < n; i++) POS[h[i]] = -1;
+  }
+
+  function maxMeld(i, used) {
+    let best = 0;
+    for (let k = i; k < MN; k++) {
+      if ((MM[k] & used) === 0) {
+        const v = MV[k] + maxMeld(k + 1, used | MM[k]);
+        if (v > best) best = v;
+      }
+    }
+    return best;
+  }
+
+  function deadwood(h, n) {
+    if (n === undefined) n = h.length;
+    let total = 0;
+    for (let i = 0; i < n; i++) total += PTS[h[i] % 13];
+    buildMelds(h, n);
+    return MN ? total - maxMeld(0, 0) : total;
+  }
+
+  function deadwoodWithout(h, n, skip) {
+    let k = 0;
+    for (let i = 0; i < n; i++) if (i !== skip) TMP[k++] = h[i];
+    return deadwood(TMP, k);
+  }
+
+  function analyze(hand) {
+    const n = hand.length;
+    let total = 0;
+    for (let i = 0; i < n; i++) total += pts(hand[i]);
+    buildMelds(hand, n);
+    const masks = Array.from(MM.subarray(0, MN));
+    const vals = Array.from(MV.subarray(0, MN));
+    let best = 0, pick = [];
+    (function go(i, used, v, chosen) {
+      if (v > best) { best = v; pick = chosen.slice(); }
+      for (let k = i; k < masks.length; k++) {
+        if ((masks[k] & used) === 0) {
+          chosen.push(k);
+          go(k + 1, used | masks[k], v + vals[k], chosen);
+          chosen.pop();
+        }
+      }
+    })(0, 0, 0, []);
+    let used = 0;
+    const melds = pick.map(k => {
+      used |= masks[k];
+      return hand.filter((_, i) => (masks[k] >> i) & 1).sort((a, b) => a - b);
+    });
+    const dead = hand.filter((_, i) => !((used >> i) & 1)).sort((a, b) => a - b);
+    return { dw: total - best, melds, dead };
+  }
+
+  function layoffOptions(hand, kMelds) {
+    const have = new Set(hand);
+    return kMelds.map(m => {
+      if (m[0] % 13 === m[1] % 13) {
+        if (m.length === 4) return [[]];
+        const r = m[0] % 13;
+        const fourth = [0, 13, 26, 39].map(b => b + r).find(c => !m.includes(c));
+        return have.has(fourth) ? [[], [fourth]] : [[]];
+      }
+      const up = [], down = [];
+      for (let c = m[m.length - 1] + 1; c % 13 !== 0 && have.has(c); c++) up.push(c);
+      for (let c = m[0] - 1; c >= 0 && c % 13 !== 12 && have.has(c); c--) down.push(c);
+      const out = [];
+      for (let a = 0; a <= up.length; a++) {
+        for (let b = 0; b <= down.length; b++) out.push(up.slice(0, a).concat(down.slice(0, b)));
+      }
+      return out;
+    });
+  }
+
+  function defendBest(hand, kMelds) {
+    const opts = layoffOptions(hand, kMelds);
+    let best = null;
+    (function go(i, laid) {
+      if (i === opts.length) {
+        const rest = hand.filter(c => !laid.includes(c));
+        const d = deadwood(rest, rest.length);
+        if (!best || d < best.dw) best = { dw: d, laid, rest };
+        return;
+      }
+      for (const o of opts[i]) {
+        if (!o.some(c => laid.includes(c))) go(i + 1, laid.concat(o));
+      }
+    })(0, []);
+    return best;
+  }
+
+  function isMeld(cs) {
+    if (cs.length < 3) return false;
+    const s = cs.slice().sort((a, b) => a - b);
+    if (s.every(c => c % 13 === s[0] % 13)) return true;
+    return s.every((c, i) => c === s[0] + i) && ((s[0] / 13) | 0) === ((s[s.length - 1] / 13) | 0);
+  }
+
+  // Melds as a player has arranged them: only neighbours in hand order count.
+  function arrange(order) {
+    const n = order.length, best = new Array(n + 1).fill(0), cut = new Array(n + 1).fill(0);
+    for (let i = 1; i <= n; i++) {
+      best[i] = best[i - 1];
+      for (let len = 3; len <= i; len++) {
+        const seg = order.slice(i - len, i);
+        if (!isMeld(seg)) continue;
+        const v = best[i - len] + seg.reduce((a, c) => a + pts(c), 0);
+        if (v > best[i]) { best[i] = v; cut[i] = len; }
+      }
+    }
+    const groups = [];
+    for (let i = n; i > 0;) {
+      if (cut[i]) {
+        groups.unshift({ kind: 'meld', cards: order.slice(i - cut[i], i) });
+        i -= cut[i];
+      } else {
+        if (groups.length && groups[0].kind === 'dead') groups[0].cards.unshift(order[i - 1]);
+        else groups.unshift({ kind: 'dead', cards: [order[i - 1]] });
+        i--;
+      }
+    }
+    const total = order.reduce((a, c) => a + pts(c), 0);
+    return { groups, dw: total - best[n], melds: groups.filter(g => g.kind === 'meld').map(g => g.cards.slice()) };
+  }
+
+  function laidOut(h, melds) {
+    const used = [];
+    for (const m of melds) {
+      if (!isMeld(m)) return false;
+      for (const c of m) {
+        if (!h.includes(c) || used.includes(c)) return false;
+        used.push(c);
+      }
+    }
+    return h.reduce((a, c) => a + (used.includes(c) ? 0 : pts(c)), 0) <= 10;
+  }
+
+  function settle(st, k, laid) {
+    const d = 1 - k;
+    let ka = analyze(st.hands[k]);
+    const res = { knocker: k, laid: [], hands: [null, null], dw: [0, 0] };
+    if (laid) {
+      // The knocker laid the melds out by hand, so score that layout, not the best one.
+      res.best = ka.dw;
+      const used = [].concat(...laid);
+      const dead = st.hands[k].filter(c => !used.includes(c)).sort((a, b) => a - b);
+      ka = { melds: laid.map(m => m.slice().sort((a, b) => a - b)), dead, dw: dead.reduce((a, c) => a + pts(c), 0) };
+    }
+    res.hands[k] = ka;
+    res.dw[k] = ka.dw;
+    if (ka.dw === 0) {
+      const da = analyze(st.hands[d]);
+      res.hands[d] = da;
+      res.dw[d] = da.dw;
+      return Object.assign(res, { type: 'gin', winner: k, points: 25 + da.dw });
+    }
+    const def = defendBest(st.hands[d], ka.melds);
+    res.hands[d] = analyze(def.rest);
+    res.dw[d] = def.dw;
+    res.laid = def.laid;
+    if (def.dw <= ka.dw) return Object.assign(res, { type: 'undercut', winner: d, points: 25 + ka.dw - def.dw });
+    return Object.assign(res, { type: 'knock', winner: k, points: def.dw - ka.dw });
+  }
+
+  function deal(deck, dealer) {
+    return {
+      hands: [deck.slice(0, 10), deck.slice(10, 20)],
+      pile: [deck[20]],
+      stock: deck.slice(21),
+      up: deck[20],
+      log: [],
+      dealer,
+      turn: 1 - dealer,
+      phase: 'first',
+      passes: 0,
+      taken: -1,
+      result: null
+    };
+  }
+
+  function act(st, a) {
+    const p = st.turn, h = st.hands[p];
+    const bad = () => { throw new Error('illegal ' + a.t + ' in ' + st.phase); };
+    if (a.t === 'pass') {
+      if (st.phase !== 'first') bad();
+      st.log.push({ p, t: 'pass' });
+      if (++st.passes === 2) { st.phase = 'forced'; st.turn = 1 - st.dealer; } else st.turn = st.dealer;
+    } else if (a.t === 'take') {
+      if (st.phase !== 'first' && st.phase !== 'draw') bad();
+      const c = st.pile.pop();
+      h.push(c);
+      st.taken = c;
+      st.log.push({ p, t: 'take', c });
+      st.phase = 'disc';
+    } else if (a.t === 'stock') {
+      if (st.phase !== 'draw' && st.phase !== 'forced') bad();
+      h.push(st.stock.shift());
+      st.taken = -1;
+      st.log.push({ p, t: 'stock' });
+      st.phase = 'disc';
+    } else if (a.t === 'disc') {
+      const i = h.indexOf(a.c);
+      if (st.phase !== 'disc' || i < 0 || a.c === st.taken) bad();
+      h.splice(i, 1);
+      if (a.knock && (a.melds ? !laidOut(h, a.melds) : deadwood(h, 10) > 10)) { h.push(a.c); bad(); }
+      st.pile.push(a.c);
+      st.log.push({ p, t: 'disc', c: a.c, knock: !!a.knock });
+      if (a.knock) {
+        st.result = settle(st, p, a.melds);
+        st.phase = 'over';
+      } else if (st.stock.length <= 2) {
+        st.result = { type: 'void' };
+        st.phase = 'over';
+      } else {
+        st.turn = 1 - p;
+        st.phase = 'draw';
+      }
+    } else bad();
+  }
+
+  // The view is all a bot ever receives: its own hand plus public information.
+  function view(st, p) {
+    return {
+      me: p,
+      hand: st.hands[p].slice(),
+      pile: st.pile.slice(),
+      up: st.up,
+      log: st.log.slice(),
+      stockCount: st.stock.length,
+      phase: st.phase,
+      taken: st.taken,
+      dealer: st.dealer
+    };
+  }
+
+  function baseline(v) {
+    const h = v.hand;
+    if (v.phase === 'forced') return { t: 'stock' };
+    if (v.phase !== 'disc') {
+      const top = v.pile[v.pile.length - 1];
+      if (deadwood(h.concat(top), 11) <= deadwood(h, 10)) return { t: 'take' };
+      return { t: v.phase === 'first' ? 'pass' : 'stock' };
+    }
+    let best = -1, bd = 1e9;
+    for (let i = 0; i < h.length; i++) {
+      if (h[i] === v.taken) continue;
+      const d = deadwoodWithout(h, h.length, i);
+      if (d < bd || (d === bd && pts(h[i]) > pts(best))) { bd = d; best = h[i]; }
+    }
+    return { t: 'disc', c: best, knock: bd <= 10 };
+  }
+
+  // Tunable rule-of-thumb player. With no options it is the baseline. "hold", "slope"
+  // and "floor" set how low deadwood must be to knock once the stock has thinned.
+  function makePolicy(o) {
+    const P = Object.assign({ hold: 99, slope: 0, floor: 10, keep: 0, keepFade: 0 }, o);
+    const dws = new Int32Array(11), seen = new Uint8Array(52), dead = new Uint8Array(11);
+    const live = c => (seen[c] ? 0 : 1);
+
+    function outs(a, b) {
+      if (a > b) { const t = a; a = b; b = t; }
+      const ra = a % 13, rb = b % 13;
+      if (ra === rb) {
+        let k = 0;
+        for (let s = 0; s < 52; s += 13) k += live(s + ra);
+        return k;
+      }
+      if (((a / 13) | 0) !== ((b / 13) | 0)) return 0;
+      if (b - a === 1) return (ra > 0 ? live(a - 1) : 0) + (rb < 12 ? live(b + 1) : 0);
+      return b - a === 2 ? live(a + 1) : 0;
+    }
+
+    return function (v) {
+      const h = v.hand;
+      if (v.phase === 'forced') return { t: 'stock' };
+      if (v.phase !== 'disc') {
+        const top = v.pile[v.pile.length - 1];
+        if (deadwood(h.concat(top), 11) <= deadwood(h, 10)) return { t: 'take' };
+        return { t: v.phase === 'first' ? 'pass' : 'stock' };
+      }
+      const stage = 31 - v.stockCount;
+      const keep = Math.max(0, P.keep - P.keepFade * stage);
+      const all = keep > 0 ? deadwood(h, 11) : 0;
+      for (let i = 0; i < 11; i++) {
+        dws[i] = deadwoodWithout(h, 11, i);
+        dead[i] = keep > 0 && dws[i] === all - pts(h[i]) ? 1 : 0;
+      }
+      if (keep > 0) {
+        seen.fill(0);
+        for (const c of h) seen[c] = 1;
+        for (const c of v.pile) seen[c] = 1;
+      }
+      let best = -1, bs = Infinity;
+      for (let i = 0; i < 11; i++) {
+        if (h[i] === v.taken) continue;
+        let s = dws[i];
+        if (dead[i]) {
+          for (let j = 0; j < 11; j++) if (j !== i && dead[j]) s += keep * outs(h[i], h[j]);
+        }
+        if (s < bs || (s === bs && pts(h[i]) > pts(h[best]))) { bs = s; best = i; }
+      }
+      const left = dws[best];
+      const limit = stage <= P.hold ? 10 : Math.max(P.floor, 10 - P.slope * (stage - P.hold));
+      return { t: 'disc', c: h[best], knock: left === 0 || left <= limit };
+    };
+  }
+
+  function melds3(has, c) {
+    const r = c % 13, s = c - r;
+    let k = 0;
+    for (let b = 0; b < 52; b += 13) if (b !== s && has[b + r]) k++;
+    if (k >= 2) return true;
+    const a = r > 0 && has[c - 1], d = r < 12 && has[c + 1];
+    return (a && r > 1 && has[c - 2]) || (a && d) || (d && r < 11 && has[c + 2]);
+  }
+
+  function partnerOptions(p, ok) {
+    const r = p % 13, s = p - r, out = [];
+    const same = [0, 13, 26, 39].map(b => b + r).filter(c => c !== p && ok(c));
+    for (let i = 0; i < same.length; i++) {
+      for (let j = i + 1; j < same.length; j++) out.push([same[i], same[j]]);
+    }
+    const run = (a, b) => {
+      if (a >= 0 && b < 13 && ok(s + a) && ok(s + b)) out.push([s + a, s + b]);
+    };
+    run(r - 2, r - 1);
+    run(r - 1, r + 1);
+    run(r + 1, r + 2);
+    return out;
+  }
+
+  function derive(v) {
+    const opp = 1 - v.me, known = new Set(), discs = [], declined = [];
+    const pile = [v.up];
+    let oppTurns = 0;
+    v.log.forEach((e, i) => {
+      const top = pile[pile.length - 1];
+      if (e.t === 'take') {
+        pile.pop();
+        if (e.p === opp) { known.add(e.c); oppTurns++; }
+      } else if (e.t === 'disc') {
+        pile.push(e.c);
+        if (e.p === opp) { known.delete(e.c); discs.push({ c: e.c, i }); }
+      } else if (e.p === opp) {
+        const at = declined.findIndex(d => d.c === top);
+        if (at >= 0) declined.splice(at, 1);
+        declined.push({ c: top, i });
+        if (e.t === 'stock') oppTurns++;
+      }
+    });
+    const free = new Uint8Array(52).fill(1);
+    for (const c of v.hand) free[c] = 0;
+    for (const c of v.pile) free[c] = 0;
+    for (const c of known) free[c] = 0;
+    const unseen = [];
+    for (let c = 0; c < 52; c++) if (free[c]) unseen.push(c);
+    return { known: Array.from(known), discs, declined, free, unseen, oppTurns, n: v.log.length, stage: 31 - v.stockCount };
+  }
+
+  const PLUS = { hold: 10, slope: 10, floor: 0, keep: 3, keepFade: 0.1 };
+
+  // How often a decided hand between strong players was worth n points (4,060 hands).
+  const SIZES = [0, 65, 54, 47, 66, 55, 55, 75, 59, 48, 67, 56, 58, 58, 45, 49, 45, 48, 50, 60, 53, 45, 40, 47, 55, 83, 239, 187, 193, 184, 147, 143, 122, 129, 103, 97, 107, 84, 80, 80, 68, 66, 64, 54, 43, 33, 47, 42, 31, 28, 26, 20, 20, 22, 18, 22, 16, 16, 9, 9, 16, 14, 6, 8, 8, 17, 2, 4, 4, 5, 5, 3, 2, 5, 7, 4, 1, 3, 0, 1, 0, 3, 1, 0, 5, 0, 0, 0, 0, 2, 1, 1];
+  let WIN = null;
+
+  // Chance of taking a match to 100 from each score pair, by backward induction.
+  function winTable() {
+    if (WIN) return WIN;
+    const total = SIZES.reduce((a, b) => a + b, 0);
+    WIN = new Float64Array(10000);
+    for (let a = 99; a >= 0; a--) {
+      for (let b = 99; b >= 0; b--) {
+        let v = 0;
+        for (let k = 1; k < SIZES.length; k++) {
+          if (!SIZES[k]) continue;
+          v += SIZES[k] * ((a + k >= 100 ? 1 : WIN[(a + k) * 100 + b]) + (b + k >= 100 ? 0 : WIN[a * 100 + b + k]));
+        }
+        WIN[a * 100 + b] = v / (2 * total);
+      }
+    }
+    return WIN;
+  }
+
+  const DEFAULTS = {
+    scout: 40,
+    confirm: 120,
+    extra: 3,
+    clear: 2,
+    match: true,
+    keep: 2,
+    z: 0.5,
+    prune: 12,
+    naive: 0.5,
+    rho: 1,
+    maxRounds: 12,
+    pickSeed: 0.85,
+    wDiscNew: 0.2,
+    wDiscOld: 0.5,
+    wDeclNew: 0.3,
+    wDeclOld: 0.6,
+    wPick: 0.15,
+    wNoKnock: 0.03
+  };
+
+  // Opponent hands are sampled, then run through as many greedy draw and discard
+  // rounds as the opponent has had turns, so their quality tracks the real hand's.
+  function sampleOpp(info, cfg, rng, holds) {
+    const pool = info.unseen, m = pool.length;
+    const has = new Uint8Array(52), cards = info.known.slice();
+    for (const c of cards) has[c] = 1;
+    for (const p of info.known) {
+      if (rng() > cfg.pickSeed) continue;
+      const opt = partnerOptions(p, c => info.free[c] || has[c]);
+      if (!opt.length) continue;
+      for (const c of opt[(rng() * opt.length) | 0]) {
+        if (!has[c] && cards.length < 10) { has[c] = 1; cards.push(c); }
+      }
+    }
+    while (cards.length < 10) {
+      const c = pool[(rng() * m) | 0];
+      if (!has[c]) { has[c] = 1; cards.push(c); }
+    }
+    const locked = info.known.length;
+    const rounds = Math.min(cfg.maxRounds, Math.round(cfg.rho * info.oppTurns));
+    for (let k = 0; k < rounds; k++) {
+      let j = (rng() * m) | 0, tries = 0;
+      while (has[pool[j]] && tries < m) { j = (j + 1) % m; tries++; }
+      if (tries === m) break;
+      cards.push(pool[j]);
+      let bi = 10, bd = deadwoodWithout(cards, 11, 10);
+      for (let i = locked; i < 10; i++) {
+        const d = deadwoodWithout(cards, 11, i);
+        if (d < bd || (d === bd && pts(cards[i]) > pts(cards[bi]))) { bd = d; bi = i; }
+      }
+      if (bi !== 10) {
+        has[cards[bi]] = 0;
+        has[cards[10]] = 1;
+        cards[bi] = cards[10];
+      }
+      cards.pop();
+    }
+    const dw = deadwood(cards, 10);
+    let w = 1;
+    for (const d of info.discs) {
+      if (melds3(has, d.c)) w *= info.n - d.i <= 4 ? cfg.wDiscNew : cfg.wDiscOld;
+    }
+    for (const d of info.declined) {
+      if (melds3(has, d.c)) w *= info.n - d.i <= 4 ? cfg.wDeclNew : cfg.wDeclOld;
+    }
+    for (const p of info.known) if (!melds3(has, p)) w *= cfg.wPick;
+    const sitting = holds && dw > 0 && info.stage > PLUS.hold;
+    if (info.oppTurns > 0 && dw <= 10 && !sitting) w *= cfg.wNoKnock;
+    return { cards, has, dw, w };
+  }
+
+  // Rollout policy improvement: each candidate move is scored by playing the hand
+  // out in sampled worlds, with both sides on rule-of-thumb policies afterwards.
+  // A share of worlds ("naive") gives the opponent the knock-at-once baseline.
+  function makeBot(opts) {
+    const cfg = Object.assign({}, DEFAULTS, opts);
+    const rng = cfg.rng || Math.random;
+    const follow = cfg.follow || makePolicy(PLUS);
+    const patient = cfg.foe || makePolicy(PLUS);
+
+    function worlds(info, count) {
+      const out = [];
+      for (let i = 0; i < count; i++) {
+        const naive = rng() < cfg.naive;
+        const s = sampleOpp(info, cfg, rng, !naive);
+        const stock = info.unseen.filter(c => !s.has[c]);
+        for (let a = stock.length - 1; a > 0; a--) {
+          const b = (rng() * (a + 1)) | 0;
+          const t = stock[a];
+          stock[a] = stock[b];
+          stock[b] = t;
+        }
+        out.push({ opp: s.cards, stock, w: s.w, dw: s.dw, foe: naive ? baseline : patient });
+      }
+      return out;
+    }
+
+    function playOut(v, world, first) {
+      const st = {
+        hands: [null, null],
+        pile: v.pile.slice(),
+        stock: world.stock.slice(),
+        up: v.up,
+        log: [],
+        dealer: v.dealer,
+        turn: v.me,
+        phase: v.phase,
+        passes: v.phase === 'first' && v.me === v.dealer ? 1 : 0,
+        taken: v.taken,
+        result: null
+      };
+      st.hands[v.me] = v.hand.slice();
+      st.hands[1 - v.me] = world.opp.slice();
+      act(st, first);
+      while (st.phase !== 'over') act(st, (st.turn === v.me ? follow : world.foe)(view(st, st.turn)));
+      const r = st.result;
+      if (!cfg.match) return r.type === 'void' ? 0 : r.winner === v.me ? r.points : -r.points;
+      // Score the hand by what it does to the odds of winning the match.
+      const T = winTable(), a = Math.min(99, v.score ? v.score[0] : 0), b = Math.min(99, v.score ? v.score[1] : 0);
+      if (r.type === 'void') return T[a * 100 + b];
+      if (r.winner === v.me) return a + r.points >= 100 ? 1 : T[(a + r.points) * 100 + b];
+      return b + r.points >= 100 ? 0 : T[a * 100 + b + r.points];
+    }
+
+    // Scout worlds choose the challengers; fresh worlds then confirm one against the
+    // baseline's own move, so the pick is not the luckiest of many noisy estimates.
+    function pick(v, info, cands) {
+      const want = follow(v);
+      const base = cands.findIndex(a => a.t === want.t && a.c === want.c && !!a.knock === !!want.knock);
+      let alts = cands.map((_, i) => i).filter(i => i !== base);
+      let confirm = cfg.confirm;
+      if (alts.length > cfg.keep) {
+        const gain = new Float64Array(cands.length);
+        for (const w of worlds(info, cfg.scout)) {
+          const b = playOut(v, w, cands[base]);
+          for (const i of alts) gain[i] += w.w * (playOut(v, w, cands[i]) - b);
+        }
+        alts = alts.sort((x, y) => gain[y] - gain[x]).slice(0, cfg.keep);
+      } else confirm += cfg.scout;
+      const s1 = new Float64Array(alts.length), s2 = new Float64Array(alts.length);
+      let sw = 0, n = 0;
+      // Close calls earn more worlds: keep sampling until every challenger is clearly
+      // better or worse than the baseline move, or the extra batches run out.
+      for (let stage = 0; stage <= cfg.extra; stage++) {
+        const W = worlds(info, stage ? cfg.confirm : confirm);
+        if (!stage) bot.last = { info, W };
+        for (const w of W) {
+          const b = playOut(v, w, cands[base]);
+          sw += w.w;
+          n++;
+          for (let j = 0; j < alts.length; j++) {
+            const x = w.w * (playOut(v, w, cands[alts[j]]) - b);
+            s1[j] += x;
+            s2[j] += x * x;
+          }
+        }
+        let open = false;
+        for (let j = 0; j < alts.length; j++) {
+          const se = Math.sqrt(Math.max(0, s2[j] - s1[j] * s1[j] / n));
+          if (Math.abs(s1[j]) < cfg.clear * se) open = true;
+        }
+        if (!open) break;
+      }
+      bot.worlds = (bot.worlds || 0) + n;
+      let best = base, top = 0;
+      for (let j = 0; j < alts.length; j++) {
+        const mean = s1[j] / sw;
+        const se = Math.sqrt(Math.max(0, s2[j] - s1[j] * s1[j] / n)) / sw;
+        if (mean > cfg.z * se && mean > top) { top = mean; best = alts[j]; }
+      }
+      return cands[best];
+    }
+
+    function bot(v) {
+      if (v.phase === 'forced') return { t: 'stock' };
+      const info = derive(v);
+      if (v.phase !== 'disc') return pick(v, info, [{ t: 'take' }, { t: v.phase === 'first' ? 'pass' : 'stock' }]);
+      const h = v.hand, opts = [];
+      let low = Infinity;
+      for (let i = 0; i < 11; i++) {
+        if (h[i] === v.taken) continue;
+        const dw = deadwoodWithout(h, 11, i);
+        if (dw === 0) return { t: 'disc', c: h[i], knock: true };
+        if (dw < low) low = dw;
+        opts.push({ c: h[i], dw });
+      }
+      const cands = [];
+      for (const o of opts) {
+        if (o.dw <= 10) cands.push({ t: 'disc', c: o.c, knock: true });
+        if (o.dw <= low + cfg.prune) cands.push({ t: 'disc', c: o.c, knock: false });
+      }
+      return pick(v, info, cands);
+    }
+    return bot;
+  }
+
+  const api = {
+    pts, cardName, deadwood, analyze, arrange, defendBest, deal, act, view, baseline, makePolicy, makeBot, winTable, DEFAULTS, PLUS
+  };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else root.Gin = api;
+})(typeof self !== 'undefined' ? self : this);
+
+</script>
+<script>
+(function () {
+  'use strict';
+  const KEY = 'gin-house-v2', YOU = 0, HOUSE = 1;
+  const RANK = ['ace', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'jack', 'queen', 'king'];
+  const SUIT = ['spades', 'hearts', 'diamonds', 'clubs'];
+  const FILE = 'SHDC', RK = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
+  const $ = id => document.getElementById(id);
+  const nm = Gin.cardName;
+  const words = c => RANK[c % 13] + ' of ' + SUIT[(c / 13) | 0];
+  const path = c => 'cards/' + FILE[(c / 13) | 0] + '-' + RK[c % 13] + '.svg';
+  const table = $('table'), layer = $('cards');
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const wait = ms => new Promise(r => setTimeout(r, calm ? Math.min(ms, 40) : ms));
+  const els = [];
+  let G = null, gen = 0, busy = false, peek = false, seq = 0, cw = 0, ch = 0, drag = null, skipClick = false, slots = [];
+
+  for (let c = 0; c < 52; c++) {
+    const el = document.createElement('div');
+    el.className = 'card';
+    el.innerHTML = '<div class="inner"><img class="face" alt="" draggable="false"><div class="rear"></div></div>';
+    el.card = c;
+    el.zone = '';
+    layer.appendChild(el);
+    els.push(el);
+  }
+
+  let worker = null, waiting = null, asked = null, fallback = null;
+  let serverOnline = false, serverCores = 0, lastEngineMeta = null;
+  let coachLoading = false, coachTab = 'hand', coachFilter = 'mistakes';
+  const local = () => fallback || (fallback = Gin.makeBot());
+  try {
+    const src = $('core').textContent + ';const bot=Gin.makeBot();onmessage=e=>postMessage(bot(e.data));';
+    worker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+    worker.onmessage = e => { const r = waiting; waiting = null; if (r) r(e.data); };
+    worker.onerror = () => { worker = null; const r = waiting; waiting = null; if (r) r(local()(asked)); };
+  } catch (e) {
+    worker = null;
+  }
+
+  function updateEngineUi() {
+    const badge = $('engineBadge'), tel = $('engineTelemetry'), sel = $('engineMode');
+    const mode = (G && G.engineMode) || 'apex';
+    if (sel && sel.value !== mode) sel.value = mode;
+    if (serverOnline) {
+      badge.classList.add('live');
+      badge.textContent = mode === 'apex' ? ('Apex · ' + serverCores + 'c') : 'Original';
+      let line = 'Connected to native Rust server (' + serverCores + ' CPU cores).';
+      if (lastEngineMeta) {
+        line += ' Last move: ' + (lastEngineMeta.worlds || 0).toLocaleString() + ' worlds in ' + (lastEngineMeta.elapsedMs || 0) + ' ms';
+        if (typeof lastEngineMeta.winProb === 'number') line += ' · House win est. ' + lastEngineMeta.winProb.toFixed(1) + '%';
+      }
+      tel.textContent = line;
+    } else {
+      badge.classList.remove('live');
+      badge.textContent = 'Browser JS';
+      tel.textContent = 'Local Rust server not detected — using built-in browser worker fallback.';
+    }
+  }
+
+  fetch('/api/health').then(r => r.ok ? r.json() : null).then(d => {
+    if (d && d.ok) {
+      serverOnline = true;
+      serverCores = d.cores || 8;
+      updateEngineUi();
+      if (G && G.st && G.st.phase === 'over' && !G.lastReport && G.decisions && G.decisions.length) {
+        requestHandAnalysis();
+      }
+    }
+  }).catch(() => updateEngineUi());
+
+  async function askHouse(v) {
+    if (serverOnline) {
+      try {
+        const res = await fetch('/api/move', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            view: v,
+            mode: (G && G.engineMode) || 'apex',
+            profile: (G && G.oppProfile) || {}
+          })
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data && data.action) {
+            lastEngineMeta = data.meta || null;
+            updateEngineUi();
+            return data.action;
+          }
+        }
+      } catch (e) {
+        serverOnline = false;
+        updateEngineUi();
+      }
+    }
+    return new Promise(res => {
+      if (!worker) return setTimeout(() => res(local()(v)), 30);
+      waiting = res;
+      asked = v;
+      worker.postMessage(v);
+    });
+  }
+
+  function defaultOppProfile() {
+    return { handsObserved: 0, totalOppKnocks: 0, sumOppKnockDw: 0, totalOppGins: 0, totalOppTakes: 0, totalOppTurns: 0 };
+  }
+
+  function ensureCoachState() {
+    if (!G.oppProfile) G.oppProfile = defaultOppProfile();
+    if (!G.decisions) G.decisions = [];
+    if (!G.matchReports) G.matchReports = [];
+    if (!G.engineMode) G.engineMode = 'apex';
+    if (typeof G.turnCounter !== 'number') G.turnCounter = 1;
+  }
+
+  async function requestHandAnalysis() {
+    if (!serverOnline || !G || !G.decisions || !G.decisions.length || G.lastReport || coachLoading) return;
+    const myGen = gen;
+    coachLoading = true;
+    render();
+    try {
+      const res = await fetch('/api/analyze-hand', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          decisions: G.decisions,
+          profile: G.oppProfile || defaultOppProfile()
+        })
+      });
+      if (res.ok && myGen === gen) {
+        const rep = await res.json();
+        if (rep && Array.isArray(rep.moves)) {
+          G.lastReport = rep;
+          G.matchReports = G.matchReports || [];
+          G.matchReports.push({
+            handNum: G.matchReports.length + 1,
+            result: G.st.result ? G.st.result.type : 'over',
+            winner: G.st.result ? G.st.result.winner : -1,
+            points: G.st.result ? (G.st.result.points || 0) : 0,
+            accuracyPct: rep.accuracyPct,
+            blunders: rep.blunders,
+            mistakes: rep.mistakes,
+            inaccuracies: rep.inaccuracies,
+            totalPtsLoss: rep.totalPtsLoss,
+            totalWinLossPct: rep.totalWinLossPct,
+            moves: rep.moves.filter(m => m.severity === 'blunder' || m.severity === 'mistake' || m.severity === 'inaccuracy')
+          });
+          save();
+        }
+      }
+    } catch (e) {}
+    coachLoading = false;
+    render();
+  }
+
+  function randInt(n) {
+    try {
+      const a = new Uint32Array(1), lim = Math.floor(4294967296 / n) * n;
+      do crypto.getRandomValues(a); while (a[0] >= lim);
+      return a[0] % n;
+    } catch (e) {
+      return Math.floor(Math.random() * n);
+    }
+  }
+
+  function shuffle() {
+    const d = Array.from({ length: 52 }, (_, i) => i);
+    for (let i = 51; i > 0; i--) {
+      const j = randInt(i + 1), t = d[i];
+      d[i] = d[j];
+      d[j] = t;
+    }
+    return d;
+  }
+
+  function load() {
+    try {
+      const g = JSON.parse(localStorage.getItem(KEY));
+      return g && g.st && g.score ? g : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function save() {
+    try { localStorage.setItem(KEY, JSON.stringify(G)); } catch (e) {}
+  }
+
+  function tally() {
+    const st = G.st;
+    if (st.phase !== 'over' || G.scored) return;
+    ensureCoachState();
+    G.scored = true;
+    // Record public opponent tendencies for online match adaptation
+    G.oppProfile.handsObserved++;
+    for (const e of st.log) {
+      if (e.p === YOU) {
+        if (e.t === 'take') { G.oppProfile.totalOppTakes++; G.oppProfile.totalOppTurns++; }
+        else if (e.t === 'stock') G.oppProfile.totalOppTurns++;
+      }
+    }
+    if (st.result.type !== 'void') {
+      if (st.result.knocker === YOU) {
+        G.oppProfile.totalOppKnocks++;
+        G.oppProfile.sumOppKnockDw += st.result.dw[YOU];
+        if (st.result.type === 'gin') G.oppProfile.totalOppGins++;
+      }
+      G.score[st.result.winner] += st.result.points;
+      G.dealer = st.result.winner;
+      G.done = G.score[st.result.winner] >= 100;
+    }
+    requestHandAnalysis();
+  }
+
+  function newMatch() {
+    const prevManual = G ? G.manual : true;
+    const prevMode = (G && G.engineMode) || 'apex';
+    G = {
+      score: [0, 0], dealer: HOUSE, done: false, dealt: 21, manual: prevManual,
+      engineMode: prevMode, oppProfile: defaultOppProfile(), matchReports: [],
+      decisions: [], lastReport: null, turnCounter: 1
+    };
+    updateEngineUi();
+    newHand(true);
+  }
+
+  async function newHand(first) {
+    const my = ++gen;
+    busy = true;
+    peek = false;
+    coachLoading = false;
+    ensureCoachState();
+    const st = G.st = Gin.deal(shuffle(), G.dealer), nd = 1 - G.dealer;
+    G.order = [];
+    for (let i = 0; i < 10; i++) G.order.push(st.hands[nd][i], st.hands[G.dealer][i]);
+    G.order.push(st.up);
+    G.arr = st.hands[YOU].slice();
+    G.sel = -1;
+    G.fresh = -1;
+    G.scored = false;
+    G.drew = '';
+    G.msg = '';
+    G.dealt = 0;
+    G.decisions = [];
+    G.lastReport = null;
+    G.turnCounter = 1;
+    render(first);
+    await wait(first ? 250 : 560);
+    for (let k = 1; k <= 21; k++) {
+      if (my !== gen) return;
+      G.dealt = k;
+      render();
+      await wait(k === 21 ? 420 : 64);
+    }
+    if (my !== gen) return;
+    G.msg = G.dealer === HOUSE ? 'The House dealt.' : 'You dealt.';
+    busy = false;
+    after();
+    for (let c = 0; c < 52; c++) new Image().src = path(c);
+  }
+
+  function after() {
+    const st = G.st;
+    tally();
+    save();
+    render();
+    if (st.phase !== 'over' && st.turn === HOUSE) houseTurn();
+  }
+
+  async function houseTurn() {
+    const my = gen;
+    busy = true;
+    render();
+    while (G.st.phase !== 'over' && G.st.turn === HOUSE) {
+      const st = G.st, t0 = performance.now();
+      const seen = Gin.view(st, HOUSE);
+      seen.score = [G.score[HOUSE], G.score[YOU]];
+      const a = await askHouse(seen);
+      if (my !== gen) return;
+      await wait(Math.max(0, 560 - (performance.now() - t0)));
+      if (my !== gen) return;
+      const top = st.pile[st.pile.length - 1];
+      Gin.act(st, a);
+      if (a.t === 'pass') G.msg = 'The House passed.';
+      else if (a.t === 'disc') G.msg = 'The House ' + G.drew + ' and threw the ' + nm(a.c) + '.';
+      else {
+        G.drew = a.t === 'take' ? 'took the ' + nm(top) : 'drew';
+        G.msg = a.t === 'take' ? 'The House took the ' + nm(top) + '.' : 'The House drew from the stock.';
+      }
+      tally();
+      save();
+      render();
+      await wait(a.t === 'pass' ? 240 : 480);
+      if (my !== gen) return;
+    }
+    busy = false;
+    render();
+  }
+
+  function you(a) {
+    const st = G.st;
+    ensureCoachState();
+    // Snapshot the player's true imperfect-information view BEFORE mutating state!
+    const preView = Gin.view(st, YOU);
+    preView.score = [G.score[YOU], G.score[HOUSE]];
+    const prePhase = st.phase;
+    let manualLaidDw = null, manualBestDw = null;
+    if (a.t === 'disc' && a.knock && a.melds) {
+      const rem = st.hands[YOU].filter(x => x !== a.c);
+      manualBestDw = Gin.deadwood(rem);
+      manualLaidDw = Gin.arrange(mineOrder().filter(x => x !== a.c)).dw;
+    }
+    try { Gin.act(st, a); } catch (e) { return; }
+    if (prePhase !== 'forced') {
+      G.decisions.push({
+        turn: G.turnCounter,
+        view: preView,
+        chosen: { t: a.t, c: a.c, knock: !!a.knock },
+        manualLaidDw,
+        manualBestDw
+      });
+    }
+    if (a.t === 'pass') G.msg = 'You passed.';
+    else if (a.t === 'disc') {
+      G.turnCounter++;
+      G.sel = -1;
+      G.fresh = -1;
+      G.msg = '';
+    } else {
+      G.fresh = st.hands[YOU][st.hands[YOU].length - 1];
+      G.msg = (a.t === 'take' ? 'You took the ' : 'You drew the ') + nm(G.fresh) + '.';
+    }
+    after();
+  }
+
+  function tap(c) {
+    const st = G.st;
+    if (peek) {
+      peek = false;
+      return render();
+    }
+    if (busy || st.phase === 'over' || st.turn !== YOU) return;
+    if (st.hands[YOU].includes(c)) {
+      if (st.phase !== 'disc') return;
+      if (c === st.taken) G.msg = 'You just picked up the ' + nm(c) + ', so it stays this turn.';
+      else if (G.sel === c) return you({ t: 'disc', c, knock: false });
+      else {
+        G.sel = c;
+        G.msg = '';
+      }
+      return render();
+    }
+    const top = st.pile[st.pile.length - 1];
+    if (c === st.stock[0] && (st.phase === 'draw' || st.phase === 'forced')) you({ t: 'stock' });
+    else if (c === top && (st.phase === 'draw' || st.phase === 'first')) you({ t: 'take' });
+    else if (c === top && st.phase === 'disc' && G.sel >= 0) you({ t: 'disc', c: G.sel, knock: false });
+  }
+
+  function mineOrder() {
+    const hand = G.st.hands[YOU];
+    G.arr = (G.arr || []).filter(c => hand.includes(c));
+    for (const c of hand) if (!G.arr.includes(c)) G.arr.push(c);
+    return G.arr;
+  }
+
+  function deadwoodNow(without) {
+    if (G.manual) return Gin.arrange(mineOrder().filter(c => c !== without)).dw;
+    return Gin.deadwood(G.st.hands[YOU].filter(c => c !== without));
+  }
+
+  function groupsOf(p) {
+    const st = G.st, r = st.result;
+    if (st.phase === 'over') {
+      const a = r.type === 'void' ? Gin.analyze(st.hands[p]) : r.hands[p];
+      const gs = a.melds.map(m => ({ kind: 'meld', cards: m }));
+      if (r.type !== 'void' && p !== r.knocker && r.laid.length) gs.push({ kind: 'laid', cards: r.laid });
+      gs.push({ kind: 'dead', cards: a.dead });
+      return gs;
+    }
+    if (p === YOU) {
+      if (G.manual) return Gin.arrange(mineOrder()).groups;
+      const a = Gin.analyze(st.hands[YOU]);
+      return a.melds.map(m => ({ kind: 'meld', cards: m })).concat({ kind: 'dead', cards: a.dead });
+    }
+    const held = [];
+    for (const e of st.log) {
+      if (e.p !== HOUSE) continue;
+      if (e.t === 'take') held.push(e.c);
+      else if (e.t === 'disc' && held.includes(e.c)) held.splice(held.indexOf(e.c), 1);
+    }
+    return [{ kind: 'held', cards: held }, { kind: 'hidden', cards: st.hands[HOUSE].filter(c => !held.includes(c)) }];
+  }
+
+  function fan(groups, z, scale, stepF, arc, dir, gapF) {
+    const gs = groups.filter(g => g.cards.length), out = [];
+    const n = gs.reduce((a, g) => a + g.cards.length, 0);
+    if (!n) return out;
+    const w = cw * scale, gap = w * gapF, gaps = gap * (gs.length - 1);
+    const step = n > 1 ? Math.min(w * stepF, (z.w - w - gaps) / (n - 1)) : 0;
+    const sweep = Math.min(arc, n * 1.2);
+    let x = z.cx - (step * (n - 1) + gaps) / 2, i = 0;
+    for (const g of gs) {
+      for (const c of g.cards) {
+        const t = n > 1 ? i / (n - 1) - 0.5 : 0;
+        out.push({ c, kind: g.kind, x, y: t * t * ch * scale * 0.3 * dir, rot: t * sweep * dir });
+        x += step;
+        i++;
+      }
+      x += gap;
+    }
+    return out;
+  }
+
+  function put(c, o) {
+    const el = els[c];
+    el.style.transform = 'translate(' + (o.x - cw / 2).toFixed(1) + 'px,' + (o.y - ch / 2).toFixed(1) + 'px) rotate(' + (o.rot || 0).toFixed(2) + 'deg) scale(' + (o.scale || 1) + ')';
+    el.z = o.z;
+    if (el.zone && el.zone !== o.zone) {
+      // A card changing piles flies above everything, then settles into its layer.
+      el.style.zIndex = 3000 + (++seq);
+      clearTimeout(el.timer);
+      el.timer = setTimeout(() => { el.timer = 0; el.style.zIndex = el.z; }, 480);
+    } else if (!el.timer) el.style.zIndex = o.z;
+    el.zone = o.zone;
+    const img = el.firstChild.firstChild;
+    clearTimeout(el.hide);
+    if (o.up && !el.shown) {
+      img.src = path(c);
+      el.shown = true;
+    } else if (!o.up && el.shown) {
+      el.hide = setTimeout(() => { img.removeAttribute('src'); el.shown = false; }, 520);
+    }
+    el.classList.toggle('up', !!o.up);
+    el.classList.toggle('live', !!o.live);
+    el.classList.toggle('sel', !!o.sel);
+    el.classList.toggle('fresh', !!o.fresh);
+    el.classList.toggle('flat', !!o.flat);
+    el.classList.toggle('grab', !!o.grab);
+    el.classList.toggle('drag', !!o.held);
+    if (o.live || o.grab) {
+      el.tabIndex = 0;
+      el.setAttribute('role', 'button');
+      el.setAttribute('aria-label', o.label);
+    } else {
+      el.removeAttribute('tabindex');
+      el.removeAttribute('role');
+      el.removeAttribute('aria-label');
+    }
+  }
+
+  function esc(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function cardPill(c, isTop) {
+    const suit = (c / 13) | 0;
+    const red = suit === 1 || suit === 2;
+    return '<span class="cpill' + (red ? ' red' : '') + (isTop ? ' top' : '') + '">' + nm(c) + '</span>';
+  }
+
+  function renderCoachDialog() {
+    const body = $('coachBody'), foot = $('coachFootMeta');
+    document.querySelectorAll('[data-ctab]').forEach(b => b.classList.toggle('on', b.dataset.ctab === coachTab));
+
+    if (coachTab === 'match') {
+      const reps = (G && G.matchReports) || [];
+      if (!reps.length) {
+        body.innerHTML = '<p>Finish at least one hand to see your cumulative match accuracy and biggest leaks.</p>';
+        foot.textContent = '';
+        return;
+      }
+      const avgAcc = reps.reduce((a, r) => a + r.accuracyPct, 0) / reps.length;
+      const totPts = reps.reduce((a, r) => a + r.totalPtsLoss, 0);
+      const totB = reps.reduce((a, r) => a + r.blunders, 0);
+      const totM = reps.reduce((a, r) => a + r.mistakes, 0);
+      const totI = reps.reduce((a, r) => a + r.inaccuracies, 0);
+      const cats = {};
+      for (const r of reps) {
+        for (const m of (r.moves || [])) {
+          const k = m.category || 'other';
+          if (!cats[k]) cats[k] = { count: 0, pts: 0, win: 0 };
+          cats[k].count++;
+          cats[k].pts += m.ptsLoss || 0;
+          cats[k].win += m.winLossPct || 0;
+        }
+      }
+      const catNames = {
+        missed_gin: 'Missed Gin',
+        missed_knock: 'Missed Knock Timing',
+        bad_knock: 'Risky / Premature Knocks',
+        wrong_knock_card: 'Knock Layoff Exposure',
+        unsafe_discard: 'Unsafe Discards (Feeding House)',
+        killed_outs: 'Breaking Live Meld Equity',
+        deadwood_leak: 'Holding High Deadwood',
+        discard_shape: 'Discard Selection',
+        bad_take: 'Over-taking Discards (Hand Exposure)',
+        missed_take: 'Missed Discard Pickups',
+        manual_layout: 'Manual Meld Arrangement'
+      };
+      const sortedCats = Object.entries(cats).sort((a, b) => b[1].pts - a[1].pts);
+      const maxPts = sortedCats.length ? Math.max(1, sortedCats[0][1].pts) : 1;
+
+      let html = '<div class="coach-summary">'
+        + '<div class="cstat"><small>Match Accuracy</small><strong>' + avgAcc.toFixed(1) + '%</strong><span class="sub">' + reps.length + ' hand' + (reps.length === 1 ? '' : 's') + '</span></div>'
+        + '<div class="cstat"><small>Errors</small><strong>' + (totB + totM + totI) + '</strong><span class="sub">' + totB + 'B · ' + totM + 'M · ' + totI + 'I</span></div>'
+        + '<div class="cstat"><small>Total EV Lost</small><strong>-' + totPts.toFixed(1) + '</strong><span class="sub">expected pts</span></div>'
+        + '</div>';
+
+      if (sortedCats.length) {
+        html += '<h3 style="margin:6px 0 10px;font-weight:500;font-size:18px">Ranked Leaks This Match</h3>';
+        for (const [k, v] of sortedCats) {
+          const pct = Math.min(100, (v.pts / maxPts) * 100);
+          html += '<div class="leak-row"><div><b>' + esc(catNames[k] || k) + '</b> <span class="mmeta">(' + v.count + 'x)</span></div>'
+            + '<div class="mloss">-' + v.pts.toFixed(1) + ' pts · -' + v.win.toFixed(1) + '% win</div>'
+            + '<div class="leak-bar"><i style="width:' + pct.toFixed(1) + '%"></i></div></div>';
+        }
+      } else {
+        html += '<div class="coach-headline">Spotless match so far — zero exploitable mistakes recorded!</div>';
+      }
+
+      html += '<h3 style="margin:14px 0 8px;font-weight:500;font-size:18px">Hand-by-Hand Log</h3>';
+      for (const r of reps.slice().reverse()) {
+        const errs = r.blunders + r.mistakes + r.inaccuracies;
+        const outcome = r.result === 'void' ? 'Void' : ((r.winner === YOU ? 'Won +' : 'Lost -') + r.points + ' (' + r.result + ')');
+        html += '<div class="leak-row"><div><b>Hand ' + r.handNum + '</b> · ' + outcome + '</div>'
+          + '<div class="mmeta">' + r.accuracyPct.toFixed(0) + '% acc · ' + (errs ? errs + ' mistake' + (errs === 1 ? '' : 's') : 'Clean') + '</div></div>';
+      }
+      body.innerHTML = html;
+      foot.textContent = 'Aggregated across ' + reps.length + ' completed hand' + (reps.length === 1 ? '' : 's');
+      return;
+    }
+
+    // "This Hand" tab
+    const rep = G && G.lastReport;
+    if (!rep) {
+      body.innerHTML = coachLoading
+        ? '<p>Running multi-core Bayesian analysis on every move you made…</p>'
+        : '<p>No completed hand report yet. Finish the current hand to see your mistake breakdown.</p>';
+      foot.textContent = '';
+      return;
+    }
+
+    const errs = rep.moves.filter(m => m.severity === 'blunder' || m.severity === 'mistake' || m.severity === 'inaccuracy');
+    const shown = coachFilter === 'mistakes' ? errs : rep.moves;
+
+    let html = '<div class="coach-summary">'
+      + '<div class="cstat"><small>Hand Accuracy</small><strong>' + rep.accuracyPct.toFixed(1) + '%</strong><span class="sub">' + rep.decisionsAnalyzed + ' decisions</span></div>'
+      + '<div class="cstat"><small>Blunders / Mistakes</small><strong>' + rep.blunders + ' / ' + rep.mistakes + '</strong><span class="sub">' + rep.inaccuracies + ' inaccurac' + (rep.inaccuracies === 1 ? 'y' : 'ies') + '</span></div>'
+      + '<div class="cstat"><small>EV Left on Table</small><strong>-' + rep.totalPtsLoss.toFixed(1) + ' pts</strong><span class="sub">-' + rep.totalWinLossPct.toFixed(1) + '% match equity</span></div>'
+      + '<div class="cstat"><small>Biggest Leak</small><strong style="font-size:15px;line-height:1.25;margin-top:4px">' + esc(rep.topLeak) + '</strong></div>'
+      + '</div>';
+
+    html += '<div class="coach-headline">' + esc(rep.headline) + '</div>';
+    html += '<div class="coach-bar">'
+      + '<div class="coach-filter">'
+      + '<button type="button" class="ctab' + (coachFilter === 'mistakes' ? ' on' : '') + '" data-cfilter="mistakes">Mistakes only (' + errs.length + ')</button>'
+      + '<button type="button" class="ctab' + (coachFilter === 'all' ? ' on' : '') + '" data-cfilter="all">All moves (' + rep.moves.length + ')</button>'
+      + '</div>'
+      + '<span class="mmeta">Evaluated from your true info only · ' + rep.elapsedMs + ' ms</span>'
+      + '</div>';
+
+    if (!shown.length) {
+      html += '<div class="mcard best"><div class="mtitle">Zero mistakes found!</div><p class="mexp">Every decision you made matched or stayed within the statistical margin of the Apex Grandmaster engine. Switch to "All moves" to inspect the full turn-by-turn evaluation.</p></div>';
+    } else {
+      for (const m of shown) {
+        const phaseName = m.phase === 'first' ? 'Upcard' : m.phase === 'draw' ? 'Draw' : m.phase === 'disc' ? 'Discard' : 'Layout';
+        const isErr = m.severity === 'blunder' || m.severity === 'mistake' || m.severity === 'inaccuracy';
+        const lossTxt = isErr
+          ? ('-' + m.winLossPct.toFixed(1) + '% win · -' + m.ptsLoss.toFixed(1) + ' pts')
+          : (m.severity === 'best' ? 'Optimal' : 'Near-optimal');
+        const handHtml = (m.hand || []).slice().sort((a, b) => (a % 13) - (b % 13) || a - b).map(c => cardPill(c, false)).join('');
+        const altsHtml = (m.alternatives && m.alternatives.length > 1)
+          ? '<div class="malts"><span>Top engine lines:</span>' + m.alternatives.map((a, idx) => '<span>#' + (idx + 1) + ' ' + esc(a.label) + ' (' + a.winPct.toFixed(1) + '% / ' + (a.evPts >= 0 ? '+' : '') + a.evPts.toFixed(1) + ' pts)</span>').join('') + '</div>'
+          : '';
+        html += '<article class="mcard ' + esc(m.severity) + '">'
+          + '<div class="mhead"><div><span class="sev ' + esc(m.severity) + '">' + esc(m.severity) + '</span><span class="mmeta">Turn ' + m.turn + ' · ' + phaseName + ' · ' + m.stockLeft + ' in stock' + (m.oppEstDw ? ' · House est. ~' + m.oppEstDw.toFixed(0) + ' dw' : '') + '</span></div>'
+          + '<span class="mloss">' + lossTxt + '</span></div>'
+          + '<h4 class="mtitle">' + esc(m.title) + '</h4>'
+          + '<div class="mcompare">'
+          + '<div class="mpick"><small>You played</small><b>' + esc(m.chosenLabel) + '</b>' + (m.phase !== 'layout' ? '<span>' + m.chosenWinPct.toFixed(1) + '% match win · ' + (m.chosenEvPts >= 0 ? '+' : '') + m.chosenEvPts.toFixed(1) + ' EV pts</span>' : '') + '</div>'
+          + '<div class="mpick bestpick"><small>Apex best move</small><b>' + esc(m.bestLabel) + '</b>' + (m.phase !== 'layout' ? '<span>' + m.bestWinPct.toFixed(1) + '% match win · ' + (m.bestEvPts >= 0 ? '+' : '') + m.bestEvPts.toFixed(1) + ' EV pts</span>' : '') + '</div>'
+          + '</div>'
+          + '<p class="mexp">' + esc(m.explanation) + '</p>'
+          + '<div class="mhand"><span>Hand:</span>' + handHtml + '<span style="margin-left:6px">Top discard:</span>' + cardPill(m.topPile, true) + '</div>'
+          + altsHtml
+          + '</article>';
+      }
+    }
+
+    body.innerHTML = html;
+    foot.textContent = 'Strict imperfect-info audit (the engine judges only what you could know at each turn).';
+  }
+
+  function openCoach(tab) {
+    coachTab = tab || (G && G.lastReport ? 'hand' : 'match');
+    renderCoachDialog();
+    $('coachDialog').showModal();
+  }
+
+  function verdict() {
+    const r = G.st.result, Who = p => (p === YOU ? 'You' : 'The House'), who = p => (p === YOU ? 'you' : 'the House');
+    let h, d;
+    if (r.type === 'void') {
+      h = 'Hand void';
+      d = 'The stock ran down to two cards. Nobody scores and the same dealer deals again.';
+    } else {
+      const k = r.knocker, o = 1 - k;
+      const laid = r.laid.length ? ' after laying off ' + r.laid.map(nm).join(' ') : '';
+      if (r.type === 'gin') {
+        h = Who(k) + ' went gin';
+        d = '25 plus ' + r.dw[o] + ' deadwood: ' + r.points + ' to ' + who(k) + '.';
+      } else if (r.type === 'undercut') {
+        h = Who(o) + ' undercut the knock';
+        d = Who(k) + ' knocked with ' + r.dw[k] + ' and ' + who(o) + ' got down to ' + r.dw[o] + laid + '. 25 plus ' + (r.dw[k] - r.dw[o]) + ': ' + r.points + ' to ' + who(o) + '.';
+      } else {
+        h = Who(k) + ' knocked with ' + r.dw[k];
+        d = Who(o) + ' had ' + r.dw[o] + ' left' + laid + '. ' + r.points + ' to ' + who(k) + '.';
+      }
+    }
+    if (r.knocker === YOU && r.best < r.dw[YOU]) d += ' Your best layout left ' + r.best + '.';
+    if (G.done) d += ' ' + (G.score[YOU] >= 100 ? 'You take the match.' : 'The House takes the match.');
+    let coachLine = '';
+    if (coachLoading) {
+      coachLine = '<span class="coach-note">Apex Coach is auditing your hand…</span>';
+    } else if (G.lastReport) {
+      const rep = G.lastReport;
+      const errs = rep.blunders + rep.mistakes + rep.inaccuracies;
+      coachLine = '<span class="coach-note">Accuracy ' + rep.accuracyPct.toFixed(0) + '% · '
+        + (errs ? (errs + ' mistake' + (errs === 1 ? '' : 's') + ' (-' + rep.totalPtsLoss.toFixed(1) + ' EV pts) — ' + esc(rep.topLeak)) : 'Flawless hand — zero mistakes!')
+        + '</span>';
+    }
+    return '<b>' + h + '</b><span>' + d + '</span>' + coachLine;
+  }
+
+  function prompt() {
+    const st = G.st, top = st.pile[st.pile.length - 1];
+    if (G.dealt < 21) return '';
+    if (st.turn === HOUSE) return G.msg ? '' : 'The House is thinking…';
+    if (st.phase === 'first') return 'Take the ' + nm(top) + ' or pass.';
+    if (st.phase === 'forced') return 'Draw from the stock.';
+    if (st.phase === 'draw') return 'Draw from the stock or take the ' + nm(top) + '.';
+    return G.sel < 0 ? 'Choose a card to throw.' : 'Tap the ' + nm(G.sel) + ' again to throw it.';
+  }
+
+  function render(snap) {
+    const st = G.st, over = st.phase === 'over', mine = !over && !busy && st.turn === YOU;
+    const pending = new Set(G.dealt < 21 ? G.order.slice(G.dealt) : []);
+    const canStock = mine && !peek && (st.phase === 'draw' || st.phase === 'forced');
+    const canTake = mine && !peek && (st.phase === 'draw' || st.phase === 'first');
+    const canThrow = mine && !peek && st.phase === 'disc';
+
+    const pile = st.pile.filter(c => !pending.has(c));
+    const open = peek && pile.length > 1;
+
+    $('zStock').classList.toggle('live', canStock);
+    $('zDiscard').classList.toggle('live', canTake || (canThrow && G.sel >= 0));
+    $('sYou').textContent = G.score[YOU];
+    $('sHouse').textContent = G.score[HOUSE];
+    $('tYou').style.width = Math.min(100, G.score[YOU]) + '%';
+    $('tHouse').style.width = Math.min(100, G.score[HOUSE]) + '%';
+    $('capStock').textContent = over || G.dealt < 21 ? '' : st.stock.length + ' left';
+    $('capPile').textContent = over || pile.length < 2 ? '' : open ? 'Stack them' : pile.length + ' thrown';
+
+    // Top bar quick-access Mistakes link once any hand has been analyzed
+    const topCoach = $('openCoachTop');
+    const hasReports = (G.matchReports && G.matchReports.length > 0) || !!G.lastReport;
+    topCoach.hidden = !hasReports;
+    if (hasReports) {
+      const nHands = (G.matchReports || []).length;
+      topCoach.textContent = nHands > 1 ? ('Leaks (' + nHands + ')') : 'Mistakes';
+    }
+
+    const hand = st.hands[YOU], say = $('say');
+    if (over) say.innerHTML = verdict();
+    else say.textContent = [G.msg, prompt()].filter(Boolean).join(' ');
+
+    let dw = '';
+    if (over) dw = st.result.type === 'void' ? '' : 'Deadwood ' + st.result.dw[YOU];
+    else if (G.dealt < 21) dw = '';
+    else if (hand.length === 10) dw = 'Deadwood ' + deadwoodNow(-1) + (G.manual ? ' as arranged' : '');
+    else if (G.sel >= 0) dw = 'Deadwood ' + deadwoodNow(G.sel) + ' without it';
+    $('dw').textContent = dw;
+    $('sortMode').textContent = G.manual ? 'Sort for me' : 'Arrange it myself';
+
+    const btn = (act, text, cls) => '<button type="button" class="btn' + (cls ? ' ' + cls : '') + '" data-act="' + act + '">' + text + '</button>';
+    let acts = '';
+    if (over) {
+      let reviewBtn = '';
+      if (coachLoading) reviewBtn = btn('review', 'Analyzing…', '');
+      else if (G.lastReport) {
+        const rep = G.lastReport;
+        const errs = rep.blunders + rep.mistakes + rep.inaccuracies;
+        reviewBtn = errs
+          ? btn('review', 'Mistakes (' + errs + ') · ' + rep.accuracyPct.toFixed(0) + '%', 'warn')
+          : btn('review', 'Flawless · ' + rep.accuracyPct.toFixed(0) + '%', 'good');
+      }
+      acts = reviewBtn + btn('next', G.done ? 'New match' : 'Deal', 'pri');
+    } else if (mine && st.phase === 'first') acts = btn('pass', 'Pass', 'pri');
+    else if (canThrow && G.sel >= 0) {
+      const left = deadwoodNow(G.sel);
+      if (left === 0) acts = btn('discard', 'Throw ' + nm(G.sel)) + btn('knock', 'Gin', 'pri');
+      else if (left <= 10) acts = btn('knock', 'Knock with ' + left) + btn('discard', 'Throw ' + nm(G.sel), 'pri');
+      else acts = btn('discard', 'Throw ' + nm(G.sel), 'pri');
+    }
+    if ($('acts').innerHTML !== acts) $('acts').innerHTML = acts;
+
+
+    if (snap) table.classList.add('snap');
+    const T = table.getBoundingClientRect();
+    cw = els[0].offsetWidth;
+    ch = els[0].offsetHeight;
+    const box = id => {
+      const r = $(id).getBoundingClientRect();
+      return { x: r.left - T.left, y: r.top - T.top, w: r.width, h: r.height, cx: r.left - T.left + r.width / 2, cy: r.top - T.top + r.height / 2 };
+    };
+    const zs = box('zStock'), zd = box('zDiscard'), zh = box('zHand'), zo = box('zHouse');
+    const stack = st.stock.slice().reverse().concat(G.order.filter(c => pending.has(c)).reverse());
+    stack.forEach((c, k) => {
+      const lift = Math.min(k, 40);
+      put(c, { zone: 'stock', x: zs.cx - lift * 0.13, y: zs.cy - lift * 0.17, z: 10 + k, flat: k > 0 && k < stack.length - 2, live: canStock && k === stack.length - 1, label: 'Draw from the stock' });
+    });
+
+    const span = Math.min(cw * 0.46, (T.width - 36 - cw) / Math.max(1, pile.length - 1));
+    pile.forEach((c, k) => {
+      const last = k === pile.length - 1;
+      const o = open
+        ? { x: T.width / 2 + (k - (pile.length - 1) / 2) * span, y: zd.cy, rot: 0, live: true, label: words(c) }
+        : { x: zd.cx + ((c * 7) % 5 - 2) * 1.1, y: zd.cy + ((c * 11) % 5 - 2) * 1.1, rot: last ? ((c * 13) % 5 - 2) * 1.2 : ((c * 13) % 9 - 4) * 1.6, live: last && (canTake || (canThrow && G.sel >= 0)), label: canTake ? 'Take the ' + words(c) : 'Throw the lifted card here' };
+      put(c, Object.assign(o, { zone: 'pile', z: 100 + k, up: true, flat: !open && k > 0 && k < pile.length - 2 }));
+    });
+
+    const handY = zh.y + zh.h - ch / 2;
+    slots = [];
+    fan(groupsOf(YOU), zh, 1, 0.62, T.width > 700 ? 14 : 9, 1, 0.24).forEach((s, k) => {
+      if (pending.has(s.c)) return;
+      slots.push({ c: s.c, x: s.x });
+      const sel = s.c === G.sel, held = !!drag && drag.moved && drag.c === s.c;
+      const rise = held ? ch * 0.24 : sel ? ch * 0.16 : (s.kind === 'laid' ? ch * 0.08 : 0) + (s.kind === 'meld' && !over ? ch * 0.06 : 0) - s.y;
+      put(s.c, { zone: 'you', x: held ? drag.x - T.left : s.x, y: handY - rise, rot: sel || held ? 0 : s.rot, z: held ? 3900 : 300 + k, up: true, sel, held, fresh: s.c === G.fresh && !over, live: canThrow, grab: G.manual && !over && G.dealt === 21, label: words(s.c) });
+    });
+    fan(groupsOf(HOUSE), zo, 0.6, over ? 0.7 : 0.36, over ? 0 : 8, over ? 0 : -1, over ? 0.5 : 0.2).forEach((s, k) => {
+      if (pending.has(s.c)) return;
+      put(s.c, { zone: 'house', x: s.x, y: zo.cy + s.y + (s.kind === 'laid' ? ch * 0.06 : 0), rot: s.rot, scale: 0.6, z: 200 + k, up: over || s.kind === 'held' });
+    });
+
+    if (snap) {
+      void table.offsetWidth;
+      table.classList.remove('snap');
+    }
+  }
+
+  layer.addEventListener('click', e => {
+    const el = e.target.closest('.card');
+    if (el && !skipClick) tap(el.card);
+  });
+  layer.addEventListener('keydown', e => {
+    const el = e.target;
+    if (!el.classList.contains('card')) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      tap(el.card);
+    } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && el.classList.contains('grab')) {
+      e.preventDefault();
+      const arr = mineOrder(), from = arr.indexOf(el.card), to = from + (e.key === 'ArrowLeft' ? -1 : 1);
+      if (to < 0 || to >= arr.length) return;
+      arr.splice(from, 1);
+      arr.splice(to, 0, el.card);
+      save();
+      render();
+    }
+  });
+  layer.addEventListener('pointerdown', e => {
+    const el = e.target.closest('.card.grab');
+    if (!el || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    drag = { c: el.card, id: e.pointerId, x0: e.clientX, y0: e.clientY, x: e.clientX, moved: false };
+    try { el.setPointerCapture(e.pointerId); } catch (err) {}
+  });
+  layer.addEventListener('pointermove', e => {
+    if (!drag || e.pointerId !== drag.id) return;
+    if (!drag.moved && Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < 8) return;
+    drag.moved = true;
+    drag.x = e.clientX;
+    const px = e.clientX - table.getBoundingClientRect().left, arr = mineOrder(), from = arr.indexOf(drag.c);
+    let to = 0;
+    for (const s of slots) if (s.c !== drag.c && s.x < px) to++;
+    if (to !== from) {
+      arr.splice(from, 1);
+      arr.splice(to, 0, drag.c);
+    }
+    render();
+  });
+  const drop = e => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const moved = drag.moved;
+    drag = null;
+    if (!moved) return;
+    // The click that follows a drag must not also lift or throw the card.
+    skipClick = true;
+    setTimeout(() => { skipClick = false; }, 60);
+    save();
+    render();
+  };
+  layer.addEventListener('pointerup', drop);
+  layer.addEventListener('pointercancel', drop);
+  $('sortMode').addEventListener('click', () => {
+    if (!G.manual && G.st.phase !== 'over') {
+      const a = Gin.analyze(G.st.hands[YOU]);
+      G.arr = [].concat(...a.melds, a.dead);
+    }
+    G.manual = !G.manual;
+    save();
+    render();
+  });
+  $('acts').addEventListener('click', e => {
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    const act = b.dataset.act, st = G.st;
+    if (act === 'review') return openCoach('hand');
+    if (busy) return;
+    if (act === 'next') G.done ? newMatch() : newHand();
+    else if (st.phase === 'over' || st.turn !== YOU) return;
+    else if (act === 'pass') you({ t: 'pass' });
+    else {
+      const a = { t: 'disc', c: G.sel, knock: act === 'knock' };
+      if (a.knock && G.manual) a.melds = Gin.arrange(mineOrder().filter(c => c !== G.sel)).melds;
+      you(a);
+    }
+  });
+  $('openCoachTop').addEventListener('click', () => openCoach(G && G.lastReport ? 'hand' : 'match'));
+  $('closeCoach').addEventListener('click', () => $('coachDialog').close());
+  $('coachDialog').addEventListener('click', e => {
+    const tab = e.target.closest('[data-ctab]');
+    if (tab) {
+      coachTab = tab.dataset.ctab;
+      renderCoachDialog();
+      return;
+    }
+    const flt = e.target.closest('[data-cfilter]');
+    if (flt) {
+      coachFilter = flt.dataset.cfilter;
+      renderCoachDialog();
+    }
+  });
+  $('engineMode').addEventListener('change', e => {
+    if (!G) return;
+    G.engineMode = e.target.value;
+    save();
+    updateEngineUi();
+  });
+  $('capPile').addEventListener('click', () => {
+    peek = !peek;
+    render();
+  });
+  $('openRules').addEventListener('click', () => { updateEngineUi(); $('rules').showModal(); });
+  $('closeRules').addEventListener('click', () => $('rules').close());
+  $('reset').addEventListener('click', e => {
+    const b = e.currentTarget;
+    if (!b.dataset.armed) {
+      b.dataset.armed = '1';
+      b.textContent = 'Tap again to wipe the score';
+      setTimeout(() => { delete b.dataset.armed; b.textContent = 'Start a new match'; }, 4000);
+      return;
+    }
+    delete b.dataset.armed;
+    b.textContent = 'Start a new match';
+    $('rules').close();
+    newMatch();
+  });
+  addEventListener('resize', () => { if (G) render(true); });
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { if (G) render(true); });
+
+  function start(data) {
+    const g = data && data.st ? data : load();
+    if (!g) return newMatch();
+    G = g;
+    G.order = G.order || [];
+    G.manual = G.manual !== false;
+    G.dealt = 21;
+    G.sel = -1;
+    ensureCoachState();
+    updateEngineUi();
+    tally();
+    render(true);
+    if (G.st.phase !== 'over' && G.st.turn === HOUSE) houseTurn();
+  }
+  const hot = window.claude && window.claude.hot;
+  if (hot && hot.snapshot) hot.snapshot(() => G);
+  if (hot && hot.ready) hot.ready(start); else start((hot && hot.data) || {});
+})();
+</script>
+</body>
+</html>
