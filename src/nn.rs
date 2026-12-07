@@ -76,15 +76,80 @@ pub fn sgemm(
 
     #[cfg(not(target_os = "macos"))]
     {
-        for i in 0..m {
-            for j in 0..n {
-                let mut sum = 0.0f32;
-                for p in 0..k {
-                    let av = if trans_a { a[p * lda + i] } else { a[i * lda + p] };
-                    let bv = if trans_b { b[j * ldb + p] } else { b[p * ldb + j] };
-                    sum += av * bv;
+        if !trans_a && trans_b {
+            let k8 = k & !7;
+            for i in 0..m {
+                let a_row = &a[i * lda..i * lda + k];
+                let c_row = &mut c[i * ldc..i * ldc + n];
+                let mut j = 0;
+                while j + 4 <= n {
+                    let b0 = &b[j * ldb..j * ldb + k];
+                    let b1 = &b[(j + 1) * ldb..(j + 1) * ldb + k];
+                    let b2 = &b[(j + 2) * ldb..(j + 2) * ldb + k];
+                    let b3 = &b[(j + 3) * ldb..(j + 3) * ldb + k];
+                    let mut acc0 = [0.0f32; 8];
+                    let mut acc1 = [0.0f32; 8];
+                    let mut acc2 = [0.0f32; 8];
+                    let mut acc3 = [0.0f32; 8];
+                    let mut p = 0;
+                    while p < k8 {
+                        for l in 0..8 {
+                            let av = a_row[p + l];
+                            acc0[l] += av * b0[p + l];
+                            acc1[l] += av * b1[p + l];
+                            acc2[l] += av * b2[p + l];
+                            acc3[l] += av * b3[p + l];
+                        }
+                        p += 8;
+                    }
+                    let mut s0 = (acc0[0] + acc0[1]) + (acc0[2] + acc0[3]) + (acc0[4] + acc0[5]) + (acc0[6] + acc0[7]);
+                    let mut s1 = (acc1[0] + acc1[1]) + (acc1[2] + acc1[3]) + (acc1[4] + acc1[5]) + (acc1[6] + acc1[7]);
+                    let mut s2 = (acc2[0] + acc2[1]) + (acc2[2] + acc2[3]) + (acc2[4] + acc2[5]) + (acc2[6] + acc2[7]);
+                    let mut s3 = (acc3[0] + acc3[1]) + (acc3[2] + acc3[3]) + (acc3[4] + acc3[5]) + (acc3[6] + acc3[7]);
+                    while p < k {
+                        let av = a_row[p];
+                        s0 += av * b0[p];
+                        s1 += av * b1[p];
+                        s2 += av * b2[p];
+                        s3 += av * b3[p];
+                        p += 1;
+                    }
+                    c_row[j] = alpha * s0 + beta * c_row[j];
+                    c_row[j + 1] = alpha * s1 + beta * c_row[j + 1];
+                    c_row[j + 2] = alpha * s2 + beta * c_row[j + 2];
+                    c_row[j + 3] = alpha * s3 + beta * c_row[j + 3];
+                    j += 4;
                 }
-                c[i * ldc + j] = alpha * sum + beta * c[i * ldc + j];
+                while j < n {
+                    let b_row = &b[j * ldb..j * ldb + k];
+                    let mut acc = [0.0f32; 8];
+                    let mut p = 0;
+                    while p < k8 {
+                        for l in 0..8 {
+                            acc[l] += a_row[p + l] * b_row[p + l];
+                        }
+                        p += 8;
+                    }
+                    let mut sum = (acc[0] + acc[1]) + (acc[2] + acc[3]) + (acc[4] + acc[5]) + (acc[6] + acc[7]);
+                    while p < k {
+                        sum += a_row[p] * b_row[p];
+                        p += 1;
+                    }
+                    c_row[j] = alpha * sum + beta * c_row[j];
+                    j += 1;
+                }
+            }
+        } else {
+            for i in 0..m {
+                for j in 0..n {
+                    let mut sum = 0.0f32;
+                    for p in 0..k {
+                        let av = if trans_a { a[p * lda + i] } else { a[i * lda + p] };
+                        let bv = if trans_b { b[j * ldb + p] } else { b[p * ldb + j] };
+                        sum += av * bv;
+                    }
+                    c[i * ldc + j] = alpha * sum + beta * c[i * ldc + j];
+                }
             }
         }
     }
@@ -146,8 +211,9 @@ pub struct Mlp {
 
 /// Scratch workspace for batched forward + backward training.
 pub struct TrainCache {
-    pub inputs: Vec<Vec<f32>>,  // input to each layer [B, in_dim]
-    pub pre_act: Vec<Vec<f32>>, // pre-activation of each hidden layer [B, out_dim]
+    pub inputs: Vec<Vec<f32>>,     // input to each layer [B, in_dim]
+    pub pre_act: Vec<Vec<f32>>,    // pre-activation of each hidden layer [B, out_dim]
+    pub drop_masks: Vec<Vec<f32>>, // inverted dropout masks (empty when drop_p == 0)
 }
 
 /// Gradients + AdamW state matching an `Mlp`.
@@ -292,12 +358,22 @@ impl Mlp {
         let n_layers = self.layers.len();
         for (li, l) in self.layers.iter().enumerate() {
             let is_last = li + 1 == n_layers;
-            // Matrix-vector multiply via tight dot products (auto-vectorized to NEON FMA!)
+            // Matrix-vector multiply via 8-wide lane accumulators (auto-vectorized to NEON/AVX2 FMA!)
+            let in8 = l.in_dim & !7;
             for o in 0..l.out_dim {
                 let row = &l.w[o * l.in_dim..(o + 1) * l.in_dim];
-                let mut sum = l.b[o];
-                for i in 0..l.in_dim {
+                let mut acc = [0.0f32; 8];
+                let mut i = 0;
+                while i < in8 {
+                    for lane in 0..8 {
+                        acc[lane] += row[i + lane] * buf_a[i + lane];
+                    }
+                    i += 8;
+                }
+                let mut sum = l.b[o] + (acc[0] + acc[1]) + (acc[2] + acc[3]) + (acc[4] + acc[5]) + (acc[6] + acc[7]);
+                while i < l.in_dim {
                     sum += row[i] * buf_a[i];
+                    i += 1;
                 }
                 if is_last {
                     buf_b[o] = sum;
@@ -359,12 +435,32 @@ impl Mlp {
         cur
     }
 
-    /// Batched AMX-accelerated forward pass saving activations for backpropagation.
+    /// Batched AMX-accelerated forward pass saving activations for backpropagation (no dropout).
     pub fn forward_batch_train(&self, x: &[f32], batch: usize) -> (Vec<f32>, TrainCache) {
+        let mut dummy_rng = Rng::from_seed(1);
+        self.forward_batch_train_dropout(x, batch, 0.0, &mut dummy_rng)
+    }
+
+    /// Batched AMX-accelerated forward pass with optional inverted residual dropout (`drop_p` in `0.0..0.5`).
+    pub fn forward_batch_train_dropout(
+        &self,
+        x: &[f32],
+        batch: usize,
+        drop_p: f32,
+        rng: &mut Rng,
+    ) -> (Vec<f32>, TrainCache) {
         let n_layers = self.layers.len();
         let mut inputs = Vec::with_capacity(n_layers);
         let mut pre_act = Vec::with_capacity(n_layers);
+        let mut drop_masks = Vec::with_capacity(n_layers);
         let mut cur = x.to_vec();
+        let use_drop = drop_p > 1e-6 && drop_p < 0.9;
+        let inv_keep = if use_drop { 1.0 / (1.0 - drop_p) } else { 1.0 };
+        let drop_thresh = if use_drop {
+            ((drop_p as f64) * (u32::MAX as f64)) as u32
+        } else {
+            0u32
+        };
 
         for (li, l) in self.layers.iter().enumerate() {
             let is_last = li + 1 == n_layers;
@@ -394,17 +490,38 @@ impl Mlp {
             }
             if is_last {
                 pre_act.push(Vec::new());
-                return (z, TrainCache { inputs, pre_act });
+                drop_masks.push(Vec::new());
+                return (
+                    z,
+                    TrainCache {
+                        inputs,
+                        pre_act,
+                        drop_masks,
+                    },
+                );
             }
             let mut next = vec![0.0f32; batch * l.out_dim];
-            if l.residual {
+            if use_drop {
+                let mut mask = vec![0.0f32; z.len()];
                 for i in 0..z.len() {
-                    next[i] = silu(z[i]) + inp[i];
+                    let r = (rng.next_u64() >> 32) as u32;
+                    let m = if r < drop_thresh { 0.0 } else { inv_keep };
+                    mask[i] = m;
+                    let a = silu(z[i]) * m;
+                    next[i] = if l.residual { a + inp[i] } else { a };
                 }
+                drop_masks.push(mask);
             } else {
-                for i in 0..z.len() {
-                    next[i] = silu(z[i]);
+                if l.residual {
+                    for i in 0..z.len() {
+                        next[i] = silu(z[i]) + inp[i];
+                    }
+                } else {
+                    for i in 0..z.len() {
+                        next[i] = silu(z[i]);
+                    }
                 }
+                drop_masks.push(Vec::new());
             }
             pre_act.push(z);
             cur = next;
@@ -423,14 +540,21 @@ impl Mlp {
             let is_last = li + 1 == n_layers;
             let inp = &cache.inputs[li];
 
-            // Compute dZ = grad * activation'(Z)
+            // Compute dZ = grad * drop_mask * activation'(Z)
             let dz: Vec<f32> = if is_last {
                 grad.clone()
             } else {
                 let z = &cache.pre_act[li];
+                let dm = &cache.drop_masks[li];
                 let mut out = vec![0.0f32; z.len()];
-                for i in 0..z.len() {
-                    out[i] = grad[i] * silu_deriv(z[i]);
+                if dm.is_empty() {
+                    for i in 0..z.len() {
+                        out[i] = grad[i] * silu_deriv(z[i]);
+                    }
+                } else {
+                    for i in 0..z.len() {
+                        out[i] = grad[i] * dm[i] * silu_deriv(z[i]);
+                    }
                 }
                 out
             };
@@ -635,6 +759,46 @@ mod tests {
                 assert!(
                     (num - ana).abs() < 2e-3,
                     "bias grad mismatch layer {} b[{}]: num={} ana={}",
+                    li,
+                    idx,
+                    num,
+                    ana
+                );
+            }
+        }
+
+        // Also verify inverted residual dropout backward pass matches finite differences with fixed seed!
+        let mut drng = Rng::from_seed(999);
+        let (yd, cached) = mlp.forward_batch_train_dropout(&x, batch, 0.25, &mut drng);
+        let mut d_out_d = vec![0.0f32; batch * 5];
+        for i in 0..yd.len() {
+            d_out_d[i] = 2.0 * (yd[i] - target[i]) / (yd.len() as f32);
+        }
+        let mut opt_d = AdamW::new(&mlp);
+        mlp.backward_batch(&d_out_d, batch, &cached, &mut opt_d);
+        let loss_drop = |m: &Mlp| -> f32 {
+            let mut r = Rng::from_seed(999);
+            let (pred, _) = m.forward_batch_train_dropout(&x, batch, 0.25, &mut r);
+            let mut s = 0.0f32;
+            for i in 0..pred.len() {
+                let d = pred[i] - target[i];
+                s += d * d;
+            }
+            s / (pred.len() as f32)
+        };
+        for li in 0..mlp.layers.len() {
+            for idx in (0..mlp.layers[li].w.len()).step_by(23) {
+                let orig = mlp.layers[li].w[idx];
+                mlp.layers[li].w[idx] = orig + eps;
+                let lp = loss_drop(&mlp);
+                mlp.layers[li].w[idx] = orig - eps;
+                let lm = loss_drop(&mlp);
+                mlp.layers[li].w[idx] = orig;
+                let num = (lp - lm) / (2.0 * eps);
+                let ana = opt_d.gw[li][idx];
+                assert!(
+                    (num - ana).abs() < 3e-3,
+                    "dropout grad mismatch layer {} w[{}]: num={} ana={}",
                     li,
                     idx,
                     num,

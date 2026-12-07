@@ -989,6 +989,21 @@ fn best_discard_11_with_belief(
                 {
                     mg_outs += 1.0;
                 }
+                // 4-card meld split out parity with best_discard_11
+                for os in 0..4u8 {
+                    if os != s {
+                        let mc = os * 13 + r;
+                        if (melded_mask & (1u64 << mc)) != 0
+                            && deadwood_mask(h11 ^ (1u64 << mc)) == all_dw
+                        {
+                            for ls in 0..4u8 {
+                                if ls != s && ls != os && (live_mask & (1u64 << (ls * 13 + r))) != 0 {
+                                    mg_outs += 0.85;
+                                }
+                            }
+                        }
+                    }
+                }
                 kv += w.meld_gap_out * mg_outs * out_mult;
             }
             if stage <= 10 && (3..=8).contains(&r) {

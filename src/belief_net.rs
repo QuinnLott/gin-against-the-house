@@ -49,21 +49,34 @@ pub struct NeuralBeliefPred {
     pub p_le10: f64,
 }
 
-/// Global hot-swappable `BeliefNet` so live server & self-play generations can load/upgrade seamlessly.
-static GLOBAL_BELIEF_NET: OnceLock<RwLock<Option<Arc<Mlp>>>> = OnceLock::new();
+/// Global hot-swappable `BeliefNet` (single model OR cross-machine ensemble!).
+static GLOBAL_BELIEF_NETS: OnceLock<RwLock<Vec<Arc<Mlp>>>> = OnceLock::new();
 
-fn belief_cell() -> &'static RwLock<Option<Arc<Mlp>>> {
-    GLOBAL_BELIEF_NET.get_or_init(|| RwLock::new(None))
+fn belief_cell() -> &'static RwLock<Vec<Arc<Mlp>>> {
+    GLOBAL_BELIEF_NETS.get_or_init(|| RwLock::new(Vec::new()))
 }
 
 pub fn set_global_belief_net(net: Option<Arc<Mlp>>) {
     if let Ok(mut g) = belief_cell().write() {
-        *g = net;
+        g.clear();
+        if let Some(n) = net {
+            g.push(n);
+        }
+    }
+}
+
+pub fn set_global_belief_ensemble(nets: Vec<Arc<Mlp>>) {
+    if let Ok(mut g) = belief_cell().write() {
+        *g = nets;
     }
 }
 
 pub fn get_global_belief_net() -> Option<Arc<Mlp>> {
-    belief_cell().read().ok().and_then(|g| g.clone())
+    belief_cell().read().ok().and_then(|g| g.first().cloned())
+}
+
+pub fn get_global_belief_ensemble() -> Vec<Arc<Mlp>> {
+    belief_cell().read().map(|g| g.clone()).unwrap_or_default()
 }
 
 pub fn load_global_belief_net<P: AsRef<Path>>(path: P) -> std::io::Result<Arc<Mlp>> {
@@ -74,6 +87,10 @@ pub fn load_global_belief_net<P: AsRef<Path>>(path: P) -> std::io::Result<Arc<Ml
 
 pub fn new_belief_net(rng: &mut Rng) -> Mlp {
     Mlp::new(&[BELIEF_IN, 384, 384, 256, BELIEF_OUT], rng)
+}
+
+pub fn new_belief_net_wide(rng: &mut Rng) -> Mlp {
+    Mlp::new(&[BELIEF_IN, 512, 512, 512, 256, BELIEF_OUT], rng)
 }
 
 /// Extracts the 560-dimensional sequence-aware feature vector strictly from public info + my hand.
@@ -246,18 +263,8 @@ pub fn extract_belief_features(
     debug_assert_eq!(k, BELIEF_IN);
 }
 
-/// Runs fast single-sample `BeliefNet` inference (~15 µs) and normalizes output probabilities.
-pub fn predict_belief(
-    net: &Mlp,
-    v: &PlayerView,
-    info: &PublicInfo,
-    profile: &MatchOpponentProfile,
-) -> NeuralBeliefPred {
-    let mut feats = [0.0f32; BELIEF_IN];
-    extract_belief_features(v, info, profile, &mut feats);
-    let mut raw = [0.0f32; BELIEF_OUT];
-    net.forward_one(&feats, &mut raw);
-
+/// Decodes raw 117-dim `BeliefNet` logits into normalized hold, card-danger, and deadwood-bin beliefs.
+fn decode_belief_logits(raw: &[f32; BELIEF_OUT], info: &PublicInfo) -> NeuralBeliefPred {
     // 1. Per-card hold probabilities masked strictly to legal unseen/known cards & normalized!
     let mut hold_prob = [0.0f64; 52];
     let unknown_slots = 10usize.saturating_sub(info.known_opp.len()) as f64;
@@ -315,4 +322,39 @@ pub fn predict_belief(
         est_dw,
         p_le10,
     }
+}
+
+/// Runs fast single-sample `BeliefNet` inference (~15 µs) and normalizes output probabilities.
+pub fn predict_belief(
+    net: &Mlp,
+    v: &PlayerView,
+    info: &PublicInfo,
+    profile: &MatchOpponentProfile,
+) -> NeuralBeliefPred {
+    let mut feats = [0.0f32; BELIEF_IN];
+    extract_belief_features(v, info, profile, &mut feats);
+    let mut raw = [0.0f32; BELIEF_OUT];
+    net.forward_one(&feats, &mut raw);
+    decode_belief_logits(&raw, info)
+}
+
+/// Runs ensemble `BeliefNet` inference (extracts features once, averages raw logits across all nets!).
+pub fn predict_belief_ensemble(
+    nets: &[Arc<Mlp>],
+    v: &PlayerView,
+    info: &PublicInfo,
+    profile: &MatchOpponentProfile,
+) -> NeuralBeliefPred {
+    let mut feats = [0.0f32; BELIEF_IN];
+    extract_belief_features(v, info, profile, &mut feats);
+    let mut avg = [0.0f32; BELIEF_OUT];
+    let mut tmp = [0.0f32; BELIEF_OUT];
+    let inv = 1.0 / (nets.len().max(1) as f32);
+    for net in nets {
+        net.forward_one(&feats, &mut tmp);
+        for i in 0..BELIEF_OUT {
+            avg[i] += tmp[i] * inv;
+        }
+    }
+    decode_belief_logits(&avg, info)
 }

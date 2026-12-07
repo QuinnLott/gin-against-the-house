@@ -15,7 +15,7 @@ use crate::belief::{
     align_worlds_to_neural_belief, sample_world, MatchOpponentProfile, OppArchetype, PublicInfo,
     World,
 };
-use crate::belief_net::get_global_belief_net;
+use crate::belief_net::get_global_belief_ensemble;
 use crate::cards::{analyze_mask, deadwood_mask, Rng};
 use crate::cfr::{solve_subgame_cfr, NUM_REGIMES};
 use crate::endgame::eval_endgame_world;
@@ -25,8 +25,8 @@ use crate::eval::{
 use crate::game::{settle_knock_fast, Action, FastState, LogKind, Phase, PlayerView, ResultKind};
 use crate::nn::{sigmoid, Mlp};
 use crate::value_net::{
-    extract_value_features, get_global_value_net, predict_value, SecondOrderInfo, VALUE_IN,
-    VALUE_OUT,
+    extract_value_features, forward_batch_value_ensemble, get_global_value_ensemble,
+    SecondOrderInfo, VALUE_IN, VALUE_OUT,
 };
 
 #[derive(Clone, Debug)]
@@ -46,9 +46,14 @@ pub struct SearchConfig {
     pub use_endgame: bool,
     /// Blend weight on `ApexValueNet` Public-Belief evaluation for non-knock plans (`0.0..0.5`).
     pub neural_value_blend: f64,
-    /// Optional explicit model overrides (used when pitting Gen k+1 vs Gen k in the same process!).
+    /// Geometric Radon-Nikodym tilt exponent aligning sampled world deadwood to `BeliefNet`.
+    pub rn_exponent: f64,
+    /// Optional explicit single-model overrides (used when pitting Gen k+1 vs Gen k in the same process!).
     pub belief_net_override: Option<Arc<Mlp>>,
     pub value_net_override: Option<Arc<Mlp>>,
+    /// Optional multi-model ensemble overrides (takes precedence over single-model override when non-empty!).
+    pub belief_ensemble_override: Option<Vec<Arc<Mlp>>>,
+    pub value_ensemble_override: Option<Vec<Arc<Mlp>>>,
     pub weights: ApexWeights,
 }
 
@@ -70,8 +75,11 @@ impl SearchConfig {
             use_cfr: true,
             use_endgame: true,
             neural_value_blend: 0.22,
+            rn_exponent: 0.55,
             belief_net_override: None,
             value_net_override: None,
+            belief_ensemble_override: None,
+            value_ensemble_override: None,
             weights: ApexWeights::default(),
         }
     }
@@ -94,8 +102,11 @@ impl SearchConfig {
             use_cfr: false, // Coach uses deterministic exact expected values!
             use_endgame: true,
             neural_value_blend: 0.22,
+            rn_exponent: 0.55,
             belief_net_override: None,
             value_net_override: None,
+            belief_ensemble_override: None,
+            value_ensemble_override: None,
             weights: ApexWeights::default(),
         }
     }
@@ -117,8 +128,11 @@ impl SearchConfig {
             use_cfr: true,
             use_endgame: true,
             neural_value_blend: 0.22,
+            rn_exponent: 0.55,
             belief_net_override: None,
             value_net_override: None,
+            belief_ensemble_override: None,
+            value_ensemble_override: None,
             weights: ApexWeights::default(),
         }
     }
@@ -140,8 +154,11 @@ impl SearchConfig {
             use_cfr: true,
             use_endgame: true,
             neural_value_blend: 0.22,
+            rn_exponent: 0.55,
             belief_net_override: None,
             value_net_override: None,
+            belief_ensemble_override: None,
+            value_ensemble_override: None,
             weights: ApexWeights::default(),
         }
     }
@@ -163,8 +180,11 @@ impl SearchConfig {
             use_cfr: true,
             use_endgame: true,
             neural_value_blend: 0.22,
+            rn_exponent: 0.55,
             belief_net_override: None,
             value_net_override: None,
+            belief_ensemble_override: None,
+            value_ensemble_override: None,
             weights: ApexWeights::default(),
         }
     }
@@ -176,6 +196,7 @@ impl SearchConfig {
             use_cfr: false,
             use_endgame: false,
             neural_value_blend: 0.0,
+            rn_exponent: 0.0,
             ..Self::tournament()
         }
     }
@@ -213,6 +234,7 @@ struct Plan {
     followup: Option<Action>,
 }
 
+#[derive(Clone)]
 struct PlanPrepared {
     plan: Plan,
     knock_info: Option<(u8, Vec<crate::cards::Meld>)>,
@@ -253,7 +275,7 @@ pub fn extract_my_second_order(v: &PlayerView) -> SecondOrderInfo {
     }
 }
 
-fn build_plans(v: &PlayerView) -> Vec<Plan> {
+fn build_plans(v: &PlayerView, include_non_knock_gin: bool) -> Vec<Plan> {
     match v.phase {
         Phase::Forced => vec![Plan {
             root_action: Action::Stock,
@@ -316,6 +338,12 @@ fn build_plans(v: &PlayerView) -> Vec<Plan> {
                         root_action: Action::Disc { c, knock: true },
                         followup: None,
                     });
+                    if include_non_knock_gin {
+                        plans.push(Plan {
+                            root_action: Action::Disc { c, knock: false },
+                            followup: None,
+                        });
+                    }
                 } else {
                     if dw <= 10 {
                         plans.push(Plan {
@@ -340,7 +368,7 @@ fn prepare_plans(
     info: &PublicInfo,
     profile: &MatchOpponentProfile,
     plans: &[Plan],
-    value_net: Option<&Mlp>,
+    value_nets: &[Arc<Mlp>],
     w: &ApexWeights,
 ) -> Vec<PlanPrepared> {
     let base_s2 = extract_my_second_order(v);
@@ -349,43 +377,114 @@ fn prepare_plans(
         pile_mask |= 1u64 << c;
     }
 
-    // If evaluating `Stock` in Phase::Draw, compute exact 1-ply expected ApexValueNet value
-    // across ALL unseen possible top-of-stock cards in a SINGLE batched AMX GEMM (~0.06ms)!
-    // This makes Take vs Stock 100% symmetric (apples-to-apples!).
-    let stock_neural_ev: Option<(f64, f64)> = if v.phase == Phase::Draw && v.stock_count > 6 {
-        if let Some(vnet) = value_net {
-            let unseen = &info.unseen;
-            if !unseen.is_empty() {
-                let mut batch_x = vec![0.0f32; unseen.len() * VALUE_IN];
-                let mut weights_s = Vec::with_capacity(unseen.len());
-                let def_mult = w.def_base + w.def_stage_slope * info.stage as f64;
-                let mut feat_buf = [0.0f32; VALUE_IN];
-                for (idx, &sc) in unseen.iter().enumerate() {
-                    // Weight each unseen card by P(sc is in stock) ∝ 1 - P(opp holds sc)!
-                    let p_stock = (1.0 - info.hold_prob[sc as usize]).clamp(0.05, 1.0);
-                    weights_s.push(p_stock);
-                    let h11 = v.hand_mask | (1u64 << sc);
-                    let seen_after = info.seen_mask | (1u64 << sc);
-                    let (dc, _dw, _) = best_discard_11(
-                        h11,
-                        -1,
-                        seen_after,
-                        info.known_opp_mask,
-                        info.opp_disc_mask,
-                        info.opp_decl_mask,
-                        info.stage + 1,
-                        def_mult,
-                        w,
-                    );
-                    let h10 = h11 ^ (1u64 << dc);
+    let has_vnet = !value_nets.is_empty() && v.stock_count > 6;
+
+    // 1. If evaluating `Stock` in Phase::Draw, compute exact 1-ply expected ApexValueNet value
+    // across ALL unseen possible top-of-stock cards in a SINGLE batched AMX GEMM!
+    let stock_neural_ev: Option<(f64, f64)> = if has_vnet && v.phase == Phase::Draw {
+        let unseen = &info.unseen;
+        if !unseen.is_empty() {
+            let mut batch_x = vec![0.0f32; unseen.len() * VALUE_IN];
+            let mut weights_s = Vec::with_capacity(unseen.len());
+            let def_mult = w.def_base + w.def_stage_slope * info.stage as f64;
+            let mut feat_buf = [0.0f32; VALUE_IN];
+            for (idx, &sc) in unseen.iter().enumerate() {
+                let p_stock = (1.0 - info.hold_prob[sc as usize]).clamp(0.05, 1.0);
+                weights_s.push(p_stock);
+                let h11 = v.hand_mask | (1u64 << sc);
+                let seen_after = info.seen_mask | (1u64 << sc);
+                let (dc, _dw, _) = best_discard_11(
+                    h11,
+                    -1,
+                    seen_after,
+                    info.known_opp_mask,
+                    info.opp_disc_mask,
+                    info.opp_decl_mask,
+                    info.stage + 1,
+                    def_mult,
+                    w,
+                );
+                let h10 = h11 ^ (1u64 << dc);
+                let mut s2 = base_s2;
+                s2.my_known_taken_mask &= !(1u64 << dc);
+                s2.just_discarded = Some(dc);
+                extract_value_features(
+                    h10,
+                    pile_mask | (1u64 << dc),
+                    info.stage + 1,
+                    v.stock_count.saturating_sub(1),
+                    v.score[0],
+                    v.score[1],
+                    v.dealer == v.me,
+                    info,
+                    info.neural.as_ref(),
+                    &s2,
+                    profile,
+                    &mut feat_buf,
+                );
+                batch_x[idx * VALUE_IN..(idx + 1) * VALUE_IN].copy_from_slice(&feat_buf);
+            }
+            let out = forward_batch_value_ensemble(value_nets, &batch_x, unseen.len());
+            let mut wsum = 0.0;
+            let mut wp_sum = 0.0;
+            let mut pts_sum = 0.0;
+            for (idx, &pw) in weights_s.iter().enumerate() {
+                let row = &out[idx * VALUE_OUT..(idx + 1) * VALUE_OUT];
+                let wp = (sigmoid(row[0]) as f64).clamp(0.001, 0.999);
+                let pts = (row[1] as f64 * 40.0).clamp(-90.0, 90.0);
+                wsum += pw;
+                wp_sum += pw * wp;
+                pts_sum += pw * pts;
+            }
+            Some((wp_sum / wsum.max(1e-9), pts_sum / wsum.max(1e-9)))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    // 2. Prepare knock info & batch ALL non-knock Disc / (Take -> Disc) plans into ONE AMX GEMM!
+    let mut out_plans: Vec<PlanPrepared> = Vec::with_capacity(plans.len());
+    let mut batch_indices: Vec<usize> = Vec::with_capacity(plans.len());
+    let mut batch_feats: Vec<f32> = Vec::new();
+    let mut feat_buf = [0.0f32; VALUE_IN];
+
+    for (pi, &plan) in plans.iter().enumerate() {
+        let knock_info = match (plan.root_action, plan.followup) {
+            (Action::Disc { c, knock: true }, None) => {
+                let an = analyze_mask(v.hand_mask ^ (1u64 << c));
+                Some((an.dw, an.melds))
+            }
+            (Action::Take, Some(Action::Disc { c, knock: true })) => {
+                let h11 = v.hand_mask | (1u64 << v.top_pile());
+                let an = analyze_mask(h11 ^ (1u64 << c));
+                Some((an.dw, an.melds))
+            }
+            _ => None,
+        };
+
+        let mut neural_pbs_wp = None;
+        let mut neural_pbs_pts = None;
+
+        if knock_info.is_none() && has_vnet {
+            match (plan.root_action, plan.followup) {
+                (Action::Stock, None) => {
+                    if let Some((wp, pts)) = stock_neural_ev {
+                        neural_pbs_wp = Some(wp);
+                        neural_pbs_pts = Some(pts);
+                    }
+                }
+                (Action::Disc { c, knock: false }, None) => {
+                    let h10 = v.hand_mask ^ (1u64 << c);
                     let mut s2 = base_s2;
-                    s2.my_known_taken_mask &= !(1u64 << dc);
-                    s2.just_discarded = Some(dc);
+                    s2.my_known_taken_mask &= !(1u64 << c);
+                    s2.just_discarded = Some(c);
                     extract_value_features(
                         h10,
-                        pile_mask | (1u64 << dc),
-                        info.stage + 1,
-                        v.stock_count.saturating_sub(1),
+                        pile_mask | (1u64 << c),
+                        info.stage,
+                        v.stock_count,
                         v.score[0],
                         v.score[1],
                         v.dealer == v.me,
@@ -395,120 +494,57 @@ fn prepare_plans(
                         profile,
                         &mut feat_buf,
                     );
-                    batch_x[idx * VALUE_IN..(idx + 1) * VALUE_IN].copy_from_slice(&feat_buf);
+                    batch_indices.push(pi);
+                    batch_feats.extend_from_slice(&feat_buf);
                 }
-                let out = vnet.forward_batch_infer(&batch_x, unseen.len());
-                let mut wsum = 0.0;
-                let mut wp_sum = 0.0;
-                let mut pts_sum = 0.0;
-                for (idx, &pw) in weights_s.iter().enumerate() {
-                    let row = &out[idx * VALUE_OUT..(idx + 1) * VALUE_OUT];
-                    let wp = (sigmoid(row[0]) as f64).clamp(0.001, 0.999);
-                    let pts = (row[1] as f64 * 40.0).clamp(-90.0, 90.0);
-                    wsum += pw;
-                    wp_sum += pw * wp;
-                    pts_sum += pw * pts;
+                (Action::Take, Some(Action::Disc { c, knock: false })) => {
+                    let top = v.top_pile();
+                    let h10 = (v.hand_mask | (1u64 << top)) ^ (1u64 << c);
+                    let mut s2 = base_s2;
+                    s2.my_known_taken_mask |= 1u64 << top;
+                    s2.my_known_taken_mask &= !(1u64 << c);
+                    s2.my_takes_count += 1;
+                    s2.just_discarded = Some(c);
+                    extract_value_features(
+                        h10,
+                        (pile_mask & !(1u64 << top)) | (1u64 << c),
+                        info.stage,
+                        v.stock_count,
+                        v.score[0],
+                        v.score[1],
+                        v.dealer == v.me,
+                        info,
+                        info.neural.as_ref(),
+                        &s2,
+                        profile,
+                        &mut feat_buf,
+                    );
+                    batch_indices.push(pi);
+                    batch_feats.extend_from_slice(&feat_buf);
                 }
-                Some((wp_sum / wsum.max(1e-9), pts_sum / wsum.max(1e-9)))
-            } else {
-                None
+                _ => {}
             }
-        } else {
-            None
         }
-    } else {
-        None
-    };
 
-    plans
-        .iter()
-        .map(|&plan| {
-            let knock_info = match (plan.root_action, plan.followup) {
-                (Action::Disc { c, knock: true }, None) => {
-                    let an = analyze_mask(v.hand_mask ^ (1u64 << c));
-                    Some((an.dw, an.melds))
-                }
-                (Action::Take, Some(Action::Disc { c, knock: true })) => {
-                    let h11 = v.hand_mask | (1u64 << v.top_pile());
-                    let an = analyze_mask(h11 ^ (1u64 << c));
-                    Some((an.dw, an.melds))
-                }
-                _ => None,
-            };
+        out_plans.push(PlanPrepared {
+            plan,
+            knock_info,
+            neural_pbs_wp,
+            neural_pbs_pts,
+        });
+    }
 
-            let (neural_pbs_wp, neural_pbs_pts) = if knock_info.is_none() && v.stock_count > 6 {
-                if let Some(vnet) = value_net {
-                    match (plan.root_action, plan.followup) {
-                        (Action::Stock, None) => match stock_neural_ev {
-                            Some((wp, pts)) => (Some(wp), Some(pts)),
-                            None => (None, None),
-                        },
-                        (Action::Disc { c, knock: false }, None) => {
-                            let h10 = v.hand_mask ^ (1u64 << c);
-                            let mut s2 = base_s2;
-                            s2.my_known_taken_mask &= !(1u64 << c);
-                            s2.just_discarded = Some(c);
-                            let mut feats = [0.0f32; VALUE_IN];
-                            extract_value_features(
-                                h10,
-                                pile_mask | (1u64 << c),
-                                info.stage,
-                                v.stock_count,
-                                v.score[0],
-                                v.score[1],
-                                v.dealer == v.me,
-                                info,
-                                info.neural.as_ref(),
-                                &s2,
-                                profile,
-                                &mut feats,
-                            );
-                            let pred = predict_value(vnet, &feats);
-                            (Some(pred.win_prob), Some(pred.expected_pts))
-                        }
-                        (Action::Take, Some(Action::Disc { c, knock: false })) => {
-                            let top = v.top_pile();
-                            let h10 = (v.hand_mask | (1u64 << top)) ^ (1u64 << c);
-                            let mut s2 = base_s2;
-                            s2.my_known_taken_mask |= 1u64 << top;
-                            s2.my_known_taken_mask &= !(1u64 << c);
-                            s2.my_takes_count += 1;
-                            s2.just_discarded = Some(c);
-                            let mut feats = [0.0f32; VALUE_IN];
-                            extract_value_features(
-                                h10,
-                                (pile_mask & !(1u64 << top)) | (1u64 << c),
-                                info.stage,
-                                v.stock_count,
-                                v.score[0],
-                                v.score[1],
-                                v.dealer == v.me,
-                                info,
-                                info.neural.as_ref(),
-                                &s2,
-                                profile,
-                                &mut feats,
-                            );
-                            let pred = predict_value(vnet, &feats);
-                            (Some(pred.win_prob), Some(pred.expected_pts))
-                        }
-                        _ => (None, None),
-                    }
-                } else {
-                    (None, None)
-                }
-            } else {
-                (None, None)
-            };
+    if !batch_indices.is_empty() {
+        let b = batch_indices.len();
+        let out = forward_batch_value_ensemble(value_nets, &batch_feats, b);
+        for (bi, &pi) in batch_indices.iter().enumerate() {
+            let row = &out[bi * VALUE_OUT..(bi + 1) * VALUE_OUT];
+            out_plans[pi].neural_pbs_wp = Some((sigmoid(row[0]) as f64).clamp(0.001, 0.999));
+            out_plans[pi].neural_pbs_pts = Some((row[1] as f64 * 40.0).clamp(-90.0, 90.0));
+        }
+    }
 
-            PlanPrepared {
-                plan,
-                knock_info,
-                neural_pbs_wp,
-                neural_pbs_pts,
-            }
-        })
-        .collect()
+    out_plans
 }
 
 #[inline]
@@ -694,7 +730,7 @@ fn eval_batch(
             worlds.push(world);
         }
         if cfg.use_neural {
-            align_worlds_to_neural_belief(info, &mut worlds);
+            align_worlds_to_neural_belief(info, &mut worlds, cfg.rn_exponent);
         }
 
         for world in &worlds {
@@ -758,6 +794,65 @@ fn eval_batch(
     total
 }
 
+fn resolve_belief_nets(cfg: &SearchConfig) -> Vec<Arc<Mlp>> {
+    if !cfg.use_neural {
+        return Vec::new();
+    }
+    if let Some(ref ens) = cfg.belief_ensemble_override {
+        return ens.clone();
+    }
+    if let Some(ref single) = cfg.belief_net_override {
+        return vec![single.clone()];
+    }
+    get_global_belief_ensemble()
+}
+
+fn resolve_value_nets(cfg: &SearchConfig) -> Vec<Arc<Mlp>> {
+    if !cfg.use_neural {
+        return Vec::new();
+    }
+    if let Some(ref ens) = cfg.value_ensemble_override {
+        return ens.clone();
+    }
+    if let Some(ref single) = cfg.value_net_override {
+        return vec![single.clone()];
+    }
+    get_global_value_ensemble()
+}
+
+/// Applies mean-centered, zero-bias relative neural fusion to non-knock plans!
+fn apply_relative_neural_fusion(
+    prepped: &[PlanPrepared],
+    fused_wp: &mut [f64],
+    fused_pts: &mut [f64],
+    alpha: f64,
+) {
+    if alpha <= 0.0 {
+        return;
+    }
+    let mut n_idx = Vec::with_capacity(prepped.len());
+    for i in 0..prepped.len() {
+        if prepped[i].neural_pbs_wp.is_some() {
+            n_idx.push(i);
+        }
+    }
+    if n_idx.len() < 2 {
+        return;
+    }
+    let k = n_idx.len() as f64;
+    let mean_r_wp: f64 = n_idx.iter().map(|&i| fused_wp[i]).sum::<f64>() / k;
+    let mean_n_wp: f64 = n_idx.iter().map(|&i| prepped[i].neural_pbs_wp.unwrap()).sum::<f64>() / k;
+    let mean_r_pts: f64 = n_idx.iter().map(|&i| fused_pts[i]).sum::<f64>() / k;
+    let mean_n_pts: f64 = n_idx.iter().map(|&i| prepped[i].neural_pbs_pts.unwrap()).sum::<f64>() / k;
+    let a = alpha.clamp(0.0, 0.50);
+    for &i in &n_idx {
+        let adj_n_wp = (prepped[i].neural_pbs_wp.unwrap() - mean_n_wp + mean_r_wp).clamp(0.001, 0.999);
+        let adj_n_pts = prepped[i].neural_pbs_pts.unwrap() - mean_n_pts + mean_r_pts;
+        fused_wp[i] = (1.0 - a) * fused_wp[i] + a * adj_n_wp;
+        fused_pts[i] = (1.0 - a) * fused_pts[i] + a * adj_n_pts;
+    }
+}
+
 /// Main entry point: runs the full Tier 3 Multi-Threaded Neural ReBeL + CFR+ + Endgame Solver!
 pub fn search_best_move(
     v: &PlayerView,
@@ -766,20 +861,12 @@ pub fn search_best_move(
     seed: u64,
 ) -> SearchResult {
     let t0 = Instant::now();
-    let all_plans = build_plans(v);
+    let all_plans = build_plans(v, cfg.eval_all_candidates);
     let endgame_active = cfg.use_endgame && v.stock_count <= 6;
 
-    let belief_arc = if cfg.use_neural {
-        cfg.belief_net_override.clone().or_else(get_global_belief_net)
-    } else {
-        None
-    };
-    let value_arc = if cfg.use_neural {
-        cfg.value_net_override.clone().or_else(get_global_value_net)
-    } else {
-        None
-    };
-    let neural_active = belief_arc.is_some() || value_arc.is_some();
+    let belief_nets = resolve_belief_nets(cfg);
+    let value_nets = resolve_value_nets(cfg);
+    let neural_active = !belief_nets.is_empty() || !value_nets.is_empty();
 
     if all_plans.is_empty() {
         return SearchResult {
@@ -857,27 +944,33 @@ pub fn search_best_move(
         }
     }
 
-    let info = PublicInfo::derive_with_net(v, profile, belief_arc.as_deref());
+    let info = PublicInfo::derive_with_nets(v, profile, &belief_nets);
     let mut total_worlds = 0usize;
 
+    // Prepare ALL candidate plans ONCE using batched AMX ApexValueNet inference!
+    // Reused directly in both Stage 1 neural-assisted pruning and Stage 2 deep evaluation (zero duplicate GEMMs!).
+    let all_prepped = prepare_plans(v, &info, profile, &all_plans, &value_nets, &cfg.weights);
+
     let is_draw_phase = matches!(v.phase, Phase::Draw | Phase::First);
-    let surviving_plans: Vec<Plan> = if (!is_draw_phase && cfg.eval_all_candidates)
-        || all_plans.len() <= cfg.keep_top
+    let prepped: Vec<PlanPrepared> = if (!is_draw_phase && cfg.eval_all_candidates)
+        || all_prepped.len() <= cfg.keep_top
         || (cfg.stage1_worlds == 0 && !is_draw_phase)
     {
-        all_plans.clone()
+        all_prepped
     } else {
         let s1_worlds = if cfg.stage1_worlds == 0 { 360 } else { cfg.stage1_worlds };
-        let prepped = prepare_plans(v, &info, profile, &all_plans, value_arc.as_deref(), &cfg.weights);
-        let b1 = eval_batch(v, &info, &prepped, s1_worlds, seed, cfg);
+        let b1 = eval_batch(v, &info, &all_prepped, s1_worlds, seed, cfg);
         total_worlds += b1.n_worlds;
 
-        let mut scored: Vec<(usize, f64)> = (0..all_plans.len())
-            .map(|i| {
-                let sw = b1.sum_w.max(1e-12);
-                let obj = plan_objective(b1.sum_wp[i] / sw, b1.sum_pts[i] / sw, cfg.match_equity);
-                (i, obj)
-            })
+        let sw = b1.sum_w.max(1e-12);
+        let mut s1_wp: Vec<f64> = (0..all_prepped.len()).map(|i| b1.sum_wp[i] / sw).collect();
+        let mut s1_pts: Vec<f64> = (0..all_prepped.len()).map(|i| b1.sum_pts[i] / sw).collect();
+        if cfg.use_neural && cfg.neural_value_blend > 0.0 {
+            apply_relative_neural_fusion(&all_prepped, &mut s1_wp, &mut s1_pts, cfg.neural_value_blend);
+        }
+
+        let mut scored: Vec<(usize, f64)> = (0..all_prepped.len())
+            .map(|i| (i, plan_objective(s1_wp[i], s1_pts[i], cfg.match_equity)))
             .collect();
         scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
 
@@ -886,7 +979,7 @@ pub fn search_best_move(
             keep_idx.push(0);
             let mut take_kept = 0;
             for &(i, _) in &scored {
-                if all_plans[i].root_action == Action::Take && take_kept < 2 {
+                if all_prepped[i].plan.root_action == Action::Take && take_kept < 2 {
                     keep_idx.push(i);
                     take_kept += 1;
                 }
@@ -899,7 +992,7 @@ pub fn search_best_move(
             keep_idx.extend(scored.iter().take(cfg.keep_top).map(|&(i, _)| i));
             if let Some(&(best_k, _)) = scored
                 .iter()
-                .find(|&&(i, _)| matches!(all_plans[i].root_action, Action::Disc { knock: true, .. }))
+                .find(|&&(i, _)| matches!(all_prepped[i].plan.root_action, Action::Disc { knock: true, .. }))
             {
                 if !keep_idx.contains(&best_k) {
                     keep_idx.push(best_k);
@@ -907,18 +1000,17 @@ pub fn search_best_move(
             }
             if let Some(&(best_nk, _)) = scored
                 .iter()
-                .find(|&&(i, _)| matches!(all_plans[i].root_action, Action::Disc { knock: false, .. }))
+                .find(|&&(i, _)| matches!(all_prepped[i].plan.root_action, Action::Disc { knock: false, .. }))
             {
                 if !keep_idx.contains(&best_nk) {
                     keep_idx.push(best_nk);
                 }
             }
         }
-        keep_idx.into_iter().map(|i| all_plans[i]).collect()
+        keep_idx.into_iter().map(|i| all_prepped[i].clone()).collect()
     };
 
     // Stage 2 + Adaptive Deepening on fresh independent worlds!
-    let prepped = prepare_plans(v, &info, profile, &surviving_plans, value_arc.as_deref(), &cfg.weights);
     let m = prepped.len();
     let mut accum = eval_batch(
         v,
@@ -1002,27 +1094,7 @@ pub fn search_best_move(
     let mut fused_wp: Vec<f64> = (0..m).map(|i| accum.sum_wp[i] / sw).collect();
     let mut fused_pts: Vec<f64> = (0..m).map(|i| accum.sum_pts[i] / sw).collect();
     if cfg.use_neural && cfg.neural_value_blend > 0.0 {
-        let mut n_idx = Vec::new();
-        for i in 0..m {
-            if prepped[i].neural_pbs_wp.is_some() {
-                n_idx.push(i);
-            }
-        }
-        // Only apply relative neural advantage when >= 2 comparable non-knock plans have neural values!
-        if n_idx.len() >= 2 {
-            let k = n_idx.len() as f64;
-            let mean_r_wp: f64 = n_idx.iter().map(|&i| fused_wp[i]).sum::<f64>() / k;
-            let mean_n_wp: f64 = n_idx.iter().map(|&i| prepped[i].neural_pbs_wp.unwrap()).sum::<f64>() / k;
-            let mean_r_pts: f64 = n_idx.iter().map(|&i| fused_pts[i]).sum::<f64>() / k;
-            let mean_n_pts: f64 = n_idx.iter().map(|&i| prepped[i].neural_pbs_pts.unwrap()).sum::<f64>() / k;
-            let alpha = cfg.neural_value_blend.clamp(0.0, 0.45);
-            for &i in &n_idx {
-                let adj_n_wp = (prepped[i].neural_pbs_wp.unwrap() - mean_n_wp + mean_r_wp).clamp(0.001, 0.999);
-                let adj_n_pts = prepped[i].neural_pbs_pts.unwrap() - mean_n_pts + mean_r_pts;
-                fused_wp[i] = (1.0 - alpha) * fused_wp[i] + alpha * adj_n_wp;
-                fused_pts[i] = (1.0 - alpha) * fused_pts[i] + alpha * adj_n_pts;
-            }
-        }
+        apply_relative_neural_fusion(&prepped, &mut fused_wp, &mut fused_pts, cfg.neural_value_blend);
     }
 
     // Build per-regime payoff matrix for Regularized CFR+ (incorporating relative neural shift!)

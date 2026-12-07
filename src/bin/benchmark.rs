@@ -2,15 +2,20 @@
 //! Tests Apex Policy & Apex Search against Baseline, PLUS, and the Original House Bot (makeBot)
 //! on both duplicate paired hands AND full 100-point matches!
 
+use std::path::Path;
+use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
 
 use gin_house::belief::{MatchOpponentProfile, OppArchetype};
+use gin_house::belief_net::set_global_belief_ensemble;
 use gin_house::cards::Rng;
 use gin_house::eval::{apex_rollout_action, ApexWeights};
 use gin_house::game::{Action, FastState, GameState, Phase, PlayerView, ResultKind};
 use gin_house::legacy_bot::{baseline_action, original_house_move, plus_policy_action};
+use gin_house::nn::Mlp;
 use gin_house::search::{search_best_move, SearchConfig};
+use gin_house::value_net::set_global_value_ensemble;
 
 #[derive(Clone, Copy)]
 enum BotKind {
@@ -119,6 +124,21 @@ fn run_match_series(bot_a: BotKind, bot_b: BotKind, matches: usize, seed: u64) -
                             } else {
                                 bot_b.choose(&v, &prof_b, &mut rng)
                             };
+                            if matches!(act, Action::Take) {
+                                if p == 1 {
+                                    prof_a.total_opp_takes += 1;
+                                    prof_a.total_opp_turns += 1;
+                                } else {
+                                    prof_b.total_opp_takes += 1;
+                                    prof_b.total_opp_turns += 1;
+                                }
+                            } else if matches!(act, Action::Stock) {
+                                if p == 1 {
+                                    prof_a.total_opp_turns += 1;
+                                } else {
+                                    prof_b.total_opp_turns += 1;
+                                }
+                            }
                             g.act(act).expect("legal bot move");
                         }
                         st_out.hands += 1;
@@ -252,11 +272,74 @@ fn print_result(bot_a: BotKind, bot_b: BotKind, s: &MatchStats, secs: f64) {
     );
 }
 
+fn load_ensemble(names: &[&str]) -> Vec<Arc<Mlp>> {
+    let mut nets = Vec::new();
+    for name in names {
+        let p = Path::new("models").join(name);
+        if p.exists() {
+            if let Ok(m) = Mlp::load(&p) {
+                nets.push(Arc::new(m));
+            }
+        }
+    }
+    nets
+}
+
+fn measure_live_grandmaster_latency() {
+    let mut rng = Rng::from_seed(0xA9E1_2026);
+    let cfg = SearchConfig::grandmaster();
+    let prof = MatchOpponentProfile::default();
+    let mut times = Vec::new();
+    let mut worlds = Vec::new();
+    for h in 0..3 {
+        let mut g = GameState::deal_random(&mut rng, (h % 2) as u8);
+        let mut guard = 0;
+        while g.phase != Phase::Over && guard < 40 {
+            guard += 1;
+            let v = g.view(g.turn, [32, 28]);
+            if g.turn == 0 && !matches!(g.phase, Phase::Forced) {
+                let res = search_best_move(&v, &prof, &cfg, rng.next_u64());
+                times.push(res.elapsed_ms);
+                worlds.push(res.total_worlds);
+                g.act(res.best_action).expect("legal gm move");
+            } else {
+                let a = original_house_move(&v, &mut rng);
+                g.act(a).expect("legal orig move");
+            }
+        }
+    }
+    if !times.is_empty() {
+        times.sort();
+        let avg_ms = times.iter().sum::<u64>() as f64 / times.len() as f64;
+        let p95_ms = times[(times.len() * 95 / 100).min(times.len() - 1)];
+        let max_ms = *times.last().unwrap();
+        let avg_w = worlds.iter().sum::<usize>() as f64 / worlds.len() as f64;
+        println!(
+            "\n[Live Grandmaster Latency ({} moves)] avg={:.1} ms | p95={} ms | max={} ms | avg_worlds={:.0}",
+            times.len(), avg_ms, p95_ms, max_ms, avg_w
+        );
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let quick = args.iter().any(|a| a == "--quick");
     let full = args.iter().any(|a| a == "--full");
     let orig_only = args.iter().any(|a| a == "--orig-only");
+
+    // Auto-load Tier 3 Cross-Machine Ensemble weights (matching gin-server!)
+    let b_nets = load_ensemble(&["belief_apex.bin", "belief_ensemble_2.bin", "belief_ensemble_3.bin"]);
+    let v_nets = load_ensemble(&["value_apex.bin", "value_ensemble_2.bin", "value_ensemble_3.bin"]);
+    let b_params: usize = b_nets.iter().map(|m| m.param_count()).sum();
+    let v_params: usize = v_nets.iter().map(|m| m.param_count()).sum();
+    println!(
+        "Loaded Tier 3 Neural Ensemble: {} BeliefNet ({} params) + {} ApexValueNet ({} params)",
+        b_nets.len(), b_params, v_nets.len(), v_params
+    );
+    if !b_nets.is_empty() { set_global_belief_ensemble(b_nets); }
+    if !v_nets.is_empty() { set_global_value_ensemble(v_nets); }
+
+    measure_live_grandmaster_latency();
 
     if !orig_only {
         // 1. Fast Policy vs PLUS (proves even our zero-search rollout policy beats PLUS!)

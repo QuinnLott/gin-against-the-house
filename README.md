@@ -1,8 +1,8 @@
-# Gin Against the House — Apex Grandmaster Edition
+# Gin Against the House — Tier 3 ReBeL + CFR+ Grandmaster Edition
 
-A localhost Gin Rummy web app powered by a **zero-dependency, multi-threaded native Rust solver** (`Apex House`) and a **real-time Post-Hand & Match Mistake Coach** ("House Post-Mortem").
+A localhost Gin Rummy web app powered by a **zero-dependency, multi-threaded native Rust Tier 3 Neural ReBeL + CFR+ solver** (`Apex House`, backed by a **3.73M-parameter dual-machine neural ensemble** trained across Apple M5 Max AMX & NVIDIA GeForce RTX 4080 CUDA) and a **real-time Post-Hand & Match Mistake Coach** ("House Post-Mortem").
 
-The House never sees your cards. It operates strictly on public information (its own hand, the discard pile, and the log of pickups, discards, and passes) and achieves superhuman play through bitboard acceleration, calibrated Bayesian opponent modeling, joint 2-ply `(Take -> Discard/Knock)` root search, exact layoff-aware knock showdowns, and tens of thousands of parallel posterior worlds per move.
+The House never sees your cards. It operates **100% strictly on public imperfect information** (its own hand, the discard pile, and the public log of pickups, discards, and passes) and plays identically to the original Gin Rummy rules (Aces low, knock ≤ 10, Gin = +25 with no layoffs, undercut on `def_dw <= knocker_dw` = +25 + diff, void at stock ≤ 2, winner deals next, match to 100, optional manual meld arrangement).
 
 ## Quick Start
 
@@ -17,39 +17,42 @@ To pick a different port:
 PORT=9000 ./start.sh
 ```
 
-## Architecture
+## Tier 3 Dual-Machine Architecture
 
-- **`src/cards.rs`** — 52-card `u64` bitboard representation with an 8 KB compile-time `SUIT_DW[8192]` L1-cache lookup table for exact deadwood computation (~5–25 ns), optimal meld extraction, and exact layoff defense (`defend_best_mask`).
-- **`src/belief.rs`** — Calibrated Bayesian opponent belief model:
-  - Extracts known held cards, timed discards, and declined upcards.
-  - Computes per-card posterior hold probabilities (`hold_prob[52]`) and card danger (`card_danger[52]`).
-  - Samples multi-archetype opponent hands (`BalancedExpert`, `AggressiveKnocker`, `GinHunter`, `DefensiveMaster`) with calibrated no-knock survival conditioning and online match-level opponent adaptation.
-- **`src/eval.rs`** — Dealer-aware backward-induction Match Equity DP table (`MatchEquity`, calibrated from 55,942 self-play hands) and single-pass `O(n)` rollout policy (`apex_rollout_action`) incorporating live-out pairs/runs/gaps, triangles, meld-gap & 4-card-split vision, knock ballast, and stage-gated defensive discard safety.
-- **`src/search.rs`** — Multi-threaded (all CPU cores) Apex Solver:
-  - **Joint 2-Ply Root Search** on `Draw` / `First` phases (evaluates every `(Take -> Discard/Knock)` plan jointly with exact showdowns).
-  - **Exact Deterministic Showdowns** for all knock candidates with optimal defender layoffs (`defend_best_mask`).
-  - **Top-of-Stock Cyclic Stratification** & **Common Random Numbers (CRN)** paired evaluation.
-  - **Sequential Halving / Adaptive Deepening**: evaluates 18,000 to 54,000 Bayesian posterior worlds per move in ~15–250 ms across 18 CPU cores.
-- **`src/coach.rs`** — Parallel **House Post-Mortem Mistake Analyzer**:
-  - Audits every non-forced human decision strictly from the player's true imperfect-information view.
-  - Classifies moves (`best`, `good`, `inaccuracy`, `mistake`, `blunder`), computes Hand Accuracy % and Match Equity / Expected Points lost, diagnoses specific strategic leaks (missed Gin, undercut traps, unsafe feeds, broken live outs, bad pickups, manual layout errors), and tracks cumulative leaks across the match.
-- **`src/bin/server.rs`** — Multi-threaded zero-dependency HTTP/1.1 localhost server serving `public/` static assets plus `/api/health`, `/api/move`, and `/api/analyze-hand`.
-- **`src/bin/benchmark.rs`** & **`src/bin/tune.rs`** — Multi-core head-to-head match tournament harness and self-play policy optimizer / posterior belief calibrator.
+- **`src/nn.rs`** — Zero-dependency Residual SiLU MLP + AdamW + cosine LR + inverted residual dropout engine accelerated by **Apple AMX BLAS (`Accelerate.framework` `cblas_sgemm`, 1.15 TFLOP/s on M5 Max)** and 8-wide SIMD-vectorized portable GEMM/GEMV for x86 AVX2 / ARM NEON, using compact `GINNN001` binary checkpoints.
+- **`src/belief_net.rs`** — Sequence-Aware Neural Opponent Belief & Card-Danger Network (`BeliefNet`: `560 → 512 → 512 → 512 → 256 → 117`, **973,941 params per model**). Predicts 52 per-card opponent hold probabilities, 52 per-card meld danger probabilities, a 12-bin opponent deadwood distribution, and expected opponent deadwood strictly from public turn history.
+- **`src/value_net.rs`** — Public-Belief Value & Second-Order Theory-of-Mind Network (`ApexValueNet`: `432 → 512 → 512 → 512 → 256 → 56`, **892,728 params per model**). Evaluates post-discard Public Belief States (our hand, live outs, layoff vulnerability, neural opponent beliefs, and **second-order exposure** of what the opponent can infer about our hand).
+- **`models/` (2× Cross-Machine Neural Ensemble — 3,733,338 params total):**
+  - `models/belief_apex.bin` + `models/value_apex.bin` — Trained on **Apple M5 Max** (18 cores + AMX BLAS): 480,000 bootstrap hands + 10 iterative ReBeL/CFR+ self-play generations (`160,000` ReBeL hands, ~5.2M belief / ~2.1M value samples) with inverted residual dropout (`0.08`), unleaked tail validation, and best-checkpoint early stopping.
+  - `models/belief_ensemble_2.bin` + `models/value_ensemble_2.bin` — Independently trained on **DarkSoul PC** (Intel i7-13700KF 24T + NVIDIA RTX 4080 CUDA via `scripts/train_cuda.py`): 650,000 bootstrap hands + 4 CUDA ReBeL self-play rounds (`64,000` ReBeL hands, `wp_brier = 0.0121`, `hold_bce = 0.5016`) with dropout (`0.15`), decoupled AdamW (`wd = 1e-2`), and unleaked early stopping. See [darksoul_training_report.md](darksoul_training_report.md).
+- **`src/cards.rs`** — 52-card `u64` bitboards with an 8 KB compile-time `SUIT_DW[8192]` L1 LUT (~5–25 ns exact deadwood) and exact layoff defense (`defend_best_mask`).
+- **`src/belief.rs`** — Calibrated Bayesian posterior sampler with exact batch **Radon-Nikodym importance-ratio alignment** (`align_worlds_to_neural_belief`) matching sampled worlds to `BeliefNet`'s deadwood posterior without double-counting, plus online match-level opponent profiling (`MatchOpponentProfile`).
+- **`src/eval.rs`** — Dealer-aware backward-induction Match Equity DP table (`MatchEquity`, calibrated from 55,942 hands) and single-pass `O(n)` rollout policy incorporating live-out pairs/runs/gaps, triangles, meld-gap & 4-card-split vision, knock ballast, and stage-gated defensive safety.
+- **`src/cfr.rs` & `src/endgame.rs`** — Variance-safe Regularized CFR+ equilibrium refinement + exact wall-void endgame solver (`stock <= 2`).
+- **`src/search.rs`** — Multi-threaded Tier 3 Solver with joint 2-ply `(Take -> Discard/Knock)` root expansion, exact knock showdowns, single-pass batched AMX `ApexValueNet` evaluation (including exact 1-ply expected Stock value across all unseen cards), mean-centered zero-bias relative neural fusion in both Stage 1 & Stage 2, top-of-stock cyclic stratification, CRN paired evaluation, and adaptive deepening (**31,762 avg worlds/move in 41.0 ms avg / 103 ms max on M5 Max**).
+- **`src/coach.rs`** — Parallel **House Post-Mortem Mistake Analyzer**: audits every non-forced human decision strictly from the player's true imperfect-information view, grades every turn (`best`, `good`, `inaccuracy`, `mistake`, `blunder`), diagnoses specific strategic leaks, and tracks cumulative Match Leaks.
+- **`src/bin/server.rs`** — Zero-dependency HTTP/1.1 localhost server auto-loading the full Tier 3 ensemble and serving `public/`, `/api/health`, `/api/move`, and `/api/analyze-hand`.
+- **`src/bin/train_tier3.rs`**, **`scripts/train_cuda.py`**, **`src/bin/benchmark.rs`**, **`src/bin/tune.rs`** — End-to-end AMX + CUDA ReBeL training, cross-machine arena, ablation, hyperparameter sweep, and tournament benchmark suite.
 
 ## Verified Head-to-Head Tournament Benchmarks (Full Matches to 100)
 
-Evaluated with identical rules and strict imperfect information (tournament config; live localhost Grandmaster mode runs ~10×–30× more worlds per move):
+All benchmarks enforce identical rules and strict imperfect information on unseen random seeds with the deployed **Tier 3 2× Cross-Machine Ensemble** (`3.73M params`, Apple M5 Max + DarkSoul RTX 4080):
 
-| Matchup | Matches (to 100) | Match Win Rate | Hands | Avg Net Pts / Hand | Gins | Undercuts Won |
+| Matchup | Matches (to 100) | Match Win Rate | Hands | Avg Net Pts / Hand | Gins (Us : Opp) | Undercuts Won |
 |---|---:|---:|---:|---:|---:|---:|
-| **Apex House** vs Baseline (JS) | **97 – 23** | **80.8%** | 776 | **+7.27 ± 1.02** (z = +7.16) | 118 – 10 | 83 – 2 |
-| **Apex House** vs PLUS Policy (JS) | **88 – 32** | **73.3%** | 680 | **+6.30 ± 1.21** (z = +5.22) | 185 – 65 | 22 – 3 |
-| **Apex House** vs Original House (`makeBot`) | **164 – 124** | **56.9%** | 1,494 | **+1.73 ± 0.91** (z = +1.90) | 447 – 359 | 31 – 26 |
+| **Tier 3 Ensemble** vs Baseline (JS) | **227 – 61** | **78.8%** | 1,736 | **+7.54 ± 0.72** (`z = +10.48`) | 300 : 34 | 205 : 5 |
+| **Tier 3 Ensemble** vs PLUS Policy (JS) | **206 – 82** | **71.5%** | 1,602 | **+6.57 ± 0.80** (`z = +8.20`) | 465 : 147 | 72 : 5 |
+| **Tier 3 Ensemble** vs Original House (`makeBot`, 500m unseen) | **323 – 177** | **64.6%** | 2,583 | **+4.49 ± 0.69** (`z = +6.50`) | 815 : 572 | 57 : 50 |
+| **Tier 3 Ensemble** vs Original House (`makeBot`, 360m heavy) | **229 – 131** | **63.6%** | 1,865 | **+3.63 ± 0.82** (`z = +4.42`) | 586 : 416 | 48 : 46 |
+| **Tier 3 Ensemble** vs Original House (**860m combined**) | **552 – 308** | **64.2%** | **4,448** | **+4.13 ± 0.53** (`z = +7.81`) | **1,401 : 988** | **105 : 96** |
+| **Tier 3 Ensemble** vs Apex-v1 (Non-Neural Tier 1, 720m) | **408 – 312** | **56.7%** | 3,425 | **+2.64 ± 0.65** (`z = +4.08`) | 1,081 : 953 | 47 : 60 |
 
-Run your own benchmarks or calibration anytime:
+- **Live `localhost:8787` `grandmaster()` performance (Apple M5 Max, 18 cores + AMX):** **41.0 ms average** (`99 ms` p95, `103 ms` max) at **31,762 average worlds/move** with all 4 ensemble networks (3.73M parameters) active.
+
+Run benchmarks or train further generations anytime:
 ```bash
-cargo run --release --bin gin-benchmark -- --quick
-cargo run --release --bin gin-tune
+cargo run --release --bin gin-benchmark -- --full
+cargo run --release --bin gin-train-tier3 -- --mode arena --gate-matches 360
 ```
 
 ## Credits

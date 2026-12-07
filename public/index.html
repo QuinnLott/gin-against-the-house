@@ -869,7 +869,7 @@ dialog.coach[open]{display:flex}
   }
 
   let worker = null, waiting = null, asked = null, fallback = null;
-  let serverOnline = false, serverCores = 0, lastEngineMeta = null;
+  let serverOnline = false, serverCores = 0, serverNeural = false, serverModels = 0, serverParams = 0, lastEngineMeta = null;
   let coachLoading = false, coachTab = 'hand', coachFilter = 'mistakes';
   const local = () => fallback || (fallback = Gin.makeBot());
   try {
@@ -887,11 +887,22 @@ dialog.coach[open]{display:flex}
     if (sel && sel.value !== mode) sel.value = mode;
     if (serverOnline) {
       badge.classList.add('live');
-      badge.textContent = mode === 'apex' ? ('Apex · ' + serverCores + 'c') : 'Original';
-      let line = 'Connected to native Rust server (' + serverCores + ' CPU cores).';
+      if (mode === 'apex') {
+        badge.textContent = serverNeural
+          ? ((serverModels > 1 ? 'Tier 3 Ens · ' : 'Tier 3 · ') + serverCores + 'c')
+          : ('Apex · ' + serverCores + 'c');
+      } else {
+        badge.textContent = 'Original';
+      }
+      let line = serverNeural
+        ? ('Connected to Tier 3 ReBeL + CFR+ Rust server (' + serverCores + ' cores · ' + (serverModels > 1 ? (serverModels + '× neural ensemble · ') : '') + (serverParams / 1e6).toFixed(2) + 'M params).')
+        : ('Connected to native Rust server (' + serverCores + ' CPU cores).');
       if (lastEngineMeta) {
         line += ' Last move: ' + (lastEngineMeta.worlds || 0).toLocaleString() + ' worlds in ' + (lastEngineMeta.elapsedMs || 0) + ' ms';
         if (typeof lastEngineMeta.winProb === 'number') line += ' · House win est. ' + lastEngineMeta.winProb.toFixed(1) + '%';
+        if (lastEngineMeta.neuralActive && typeof lastEngineMeta.cfrEntropy === 'number' && lastEngineMeta.cfrEntropy > 0.01) {
+          line += ' · CFR H=' + lastEngineMeta.cfrEntropy.toFixed(2);
+        }
       }
       tel.textContent = line;
     } else {
@@ -905,6 +916,9 @@ dialog.coach[open]{display:flex}
     if (d && d.ok) {
       serverOnline = true;
       serverCores = d.cores || 8;
+      serverNeural = !!(d.neuralBelief && d.neuralValue);
+      serverModels = Math.max(d.beliefModels || 0, d.valueModels || 0);
+      serverParams = d.totalParams || 0;
       updateEngineUi();
       if (G && G.st && G.st.phase === 'over' && !G.lastReport && G.decisions && G.decisions.length) {
         requestHandAnalysis();

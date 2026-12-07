@@ -26,9 +26,10 @@ DW_BINS = 12
 class ResSiLUMlp(nn.Module):
     """Exact PyTorch mirror of Rust `src/nn.rs::Mlp` (GINNN001 format)."""
 
-    def __init__(self, dims):
+    def __init__(self, dims, dropout=0.0):
         super().__init__()
         self.dims = list(dims)
+        self.dropout = float(dropout)
         self.layers = nn.ModuleList()
         self.residuals = []
         for i in range(len(dims) - 1):
@@ -49,6 +50,8 @@ class ResSiLUMlp(nn.Module):
             if i + 1 == n:
                 return z
             act = F.silu(z)
+            if self.dropout > 0.0 and self.training:
+                act = F.dropout(act, p=self.dropout, training=True)
             x = act + x if res else act
         return x
 
@@ -66,7 +69,7 @@ class ResSiLUMlp(nn.Module):
                 f.write(b.tobytes())
 
     @classmethod
-    def load_ginnn(cls, path):
+    def load_ginnn(cls, path, dropout=0.0):
         with open(path, "rb") as f:
             magic = f.read(8)
             assert magic == b"GINNN001", f"Bad magic: {magic}"
@@ -81,7 +84,7 @@ class ResSiLUMlp(nn.Module):
                 w = np.frombuffer(f.read(in_d * out_d * 4), dtype="<f4").reshape(out_d, in_d).copy()
                 b = np.frombuffer(f.read(out_d * 4), dtype="<f4").copy()
                 specs.append((w, b, bool(res_flag)))
-        model = cls(dims)
+        model = cls(dims, dropout=dropout)
         with torch.no_grad():
             for li, (w, b, res_flag) in enumerate(specs):
                 model.layers[li].weight.copy_(torch.from_numpy(w))
@@ -96,6 +99,41 @@ def unpack_u64_52(masks_u64: np.ndarray) -> np.ndarray:
     return ((masks_u64[:, None] >> shifts) & np.uint64(1)).astype(np.float32)
 
 
+def split_unleaked_blocks(file_counts, max_val_total=40000, guard_gap=64):
+    """Contiguous per-file tail validation split preventing same-hand train/val leakage."""
+    total_n = sum(file_counts)
+    target_val = min(max(total_n // 20, 4096), max_val_total)
+    tr_parts, val_parts = [], []
+    offset = 0
+    for cnt in file_counts:
+        if cnt <= 2 * guard_gap + 64:
+            tr_parts.append(np.arange(offset, offset + cnt, dtype=np.int64))
+            offset += cnt
+            continue
+        f_val = max(256, int(round(target_val * (cnt / max(1, total_n)))))
+        f_val = min(f_val, cnt // 5)
+        tr_end = max(0, cnt - f_val - guard_gap)
+        tr_parts.append(np.arange(offset, offset + tr_end, dtype=np.int64))
+        val_parts.append(np.arange(offset + cnt - f_val, offset + cnt, dtype=np.int64))
+        offset += cnt
+    return np.concatenate(tr_parts), np.concatenate(val_parts)
+
+
+def make_adamw(model, lr, weight_decay):
+    decay, no_decay = [], []
+    for name, p in model.named_parameters():
+        if not p.requires_grad:
+            continue
+        if p.ndim >= 2 and not name.endswith(".bias"):
+            decay.append(p)
+        else:
+            no_decay.append(p)
+    return torch.optim.AdamW(
+        [{"params": decay, "weight_decay": weight_decay}, {"params": no_decay, "weight_decay": 0.0}],
+        lr=lr,
+    )
+
+
 def load_belief_datasets(paths):
     dt = np.dtype([
         ("x", "<f4", (BELIEF_IN,)),
@@ -105,25 +143,37 @@ def load_belief_datasets(paths):
         ("bin", "u1"),
         ("dw", "u1"),
     ], align=False)
-    xs, uns, opps, dangs, bins, dws = [], [], [], [], [], []
+    counts = []
     for p in paths:
         with open(p, "rb") as f:
             (n,) = struct.unpack("<I", f.read(4))
-            arr = np.fromfile(f, dtype=dt, count=n)
-        xs.append(arr["x"])
-        uns.append(arr["unseen"])
-        opps.append(arr["opp"])
-        dangs.append(arr["danger"])
-        bins.append(arr["bin"])
-        dws.append(arr["dw"])
-    return (
-        np.concatenate(xs, axis=0),
-        np.concatenate(uns, axis=0),
-        np.concatenate(opps, axis=0),
-        np.concatenate(dangs, axis=0),
-        np.concatenate(bins, axis=0),
-        np.concatenate(dws, axis=0),
-    )
+        counts.append(n)
+    total = sum(counts)
+    x = np.empty((total, BELIEF_IN), dtype=np.float32)
+    unseen = np.empty(total, dtype=np.uint64)
+    opp = np.empty(total, dtype=np.uint64)
+    danger = np.empty(total, dtype=np.uint64)
+    bins = np.empty(total, dtype=np.uint8)
+    dws = np.empty(total, dtype=np.uint8)
+    pos = 0
+    chunk = 200_000
+    for p, n in zip(paths, counts):
+        with open(p, "rb") as f:
+            f.seek(4)
+            rem = n
+            while rem > 0:
+                take = min(chunk, rem)
+                arr = np.fromfile(f, dtype=dt, count=take)
+                k = len(arr)
+                x[pos:pos + k] = arr["x"]
+                unseen[pos:pos + k] = arr["unseen"]
+                opp[pos:pos + k] = arr["opp"]
+                danger[pos:pos + k] = arr["danger"]
+                bins[pos:pos + k] = arr["bin"]
+                dws[pos:pos + k] = arr["dw"]
+                pos += k
+                rem -= k
+    return x, unseen, opp, danger, bins, dws, counts
 
 
 def load_value_datasets(paths):
@@ -137,42 +187,58 @@ def load_value_datasets(paths):
         ("pmask", "<u8"),
         ("pprobs", "<f4", (52,)),
     ], align=False)
-    chunks = []
+    counts = []
     for p in paths:
         with open(p, "rb") as f:
             (n,) = struct.unpack("<I", f.read(4))
-            chunks.append(np.fromfile(f, dtype=dt, count=n))
-    return np.concatenate(chunks, axis=0)
+        counts.append(n)
+    total = sum(counts)
+    out = np.empty(total, dtype=dt)
+    pos = 0
+    chunk = 200_000
+    for p, n in zip(paths, counts):
+        with open(p, "rb") as f:
+            f.seek(4)
+            rem = n
+            while rem > 0:
+                take = min(chunk, rem)
+                arr = np.fromfile(f, dtype=dt, count=take)
+                k = len(arr)
+                out[pos:pos + k] = arr
+                pos += k
+                rem -= k
+    return out, counts
 
 
 def train_belief(args, device):
     t0 = time.time()
-    x, unseen, opp, danger, dw_bin, dw = load_belief_datasets(args.data)
+    x, unseen, opp, danger, dw_bin, dw, counts = load_belief_datasets(args.data)
     n = len(x)
     print(f"[CUDA BeliefNet] Loaded {n:,} samples in {time.time()-t0:.1f}s")
 
-    # Shuffle & split train/val
     rng = np.random.default_rng(args.seed)
-    perm = rng.permutation(n)
-    val_n = min(max(n // 20, 4096), 40000)
-    val_idx = perm[:val_n]
-    tr_idx = perm[val_n:]
+    tr_idx, val_idx = split_unleaked_blocks(counts, max_val_total=40000, guard_gap=64)
+    print(f"[CUDA BeliefNet] Unleaked split: train={len(tr_idx):,} | val={len(val_idx):,}")
 
     dims = [BELIEF_IN] + [int(d) for d in args.hidden.split(",")] + [BELIEF_OUT]
     if args.resume and os.path.exists(args.resume):
         print(f"[CUDA BeliefNet] Warm-starting from {args.resume}")
-        model = ResSiLUMlp.load_ginnn(args.resume).to(device)
+        model = ResSiLUMlp.load_ginnn(args.resume, dropout=args.dropout).to(device)
     else:
-        model = ResSiLUMlp(dims).to(device)
+        model = ResSiLUMlp(dims, dropout=args.dropout).to(device)
     n_params = sum(p.numel() for p in model.parameters())
-    print(f"[CUDA BeliefNet] Arch={model.dims} ({n_params:,} params) on {device}")
+    print(f"[CUDA BeliefNet] Arch={model.dims} ({n_params:,} params, drop={args.dropout}, wd={args.weight_decay}) on {device}")
 
-    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
+    opt = make_adamw(model, lr=args.lr, weight_decay=args.weight_decay)
     steps_per_ep = max(1, len(tr_idx) // args.batch)
     total_steps = steps_per_ep * args.epochs
     sched = torch.optim.lr_scheduler.OneCycleLR(
         opt, max_lr=args.lr, total_steps=total_steps, pct_start=0.08, anneal_strategy="cos"
     )
+
+    best_val = float("inf")
+    best_ep = 0
+    best_state = None
 
     for ep in range(args.epochs):
         model.train()
@@ -189,15 +255,11 @@ def train_belief(args, device):
             b_dw = torch.from_numpy((dw[idx].astype(np.float32) / 60.0)).to(device, non_blocking=True)
 
             out = model(bx)
-            # 1. Masked hold BCE over unseen cards
             hold_bce = F.binary_cross_entropy_with_logits(out[:, :52], b_op, reduction="none")
             denom = b_un.sum(dim=1).clamp_min(1.0)
             loss_hold = ((hold_bce * b_un).sum(dim=1) / denom).mean()
-            # 2. Card danger BCE
             loss_dang = F.binary_cross_entropy_with_logits(out[:, 52:104], b_dg)
-            # 3. 12-bin deadwood Cross-Entropy
             loss_bin = F.cross_entropy(out[:, 104:116], b_bin)
-            # 4. Scalar expected deadwood Huber
             loss_dw = F.huber_loss(out[:, 116], b_dw, delta=0.25)
 
             loss = loss_hold + 0.70 * loss_dang + 0.65 * loss_bin + 1.2 * loss_dw
@@ -209,9 +271,8 @@ def train_belief(args, device):
             loss_sum += loss.item()
             nb += 1
 
-        # Validation
         model.eval()
-        vh, vd, vb, vmae, vcnt = 0.0, 0.0, 0.0, 0.0, 0
+        vh, vd, vb, vdw_h, vmae, vcnt = 0.0, 0.0, 0.0, 0.0, 0.0, 0
         with torch.no_grad():
             for s in range(0, len(val_idx), args.batch):
                 idx = val_idx[s:s + args.batch]
@@ -227,44 +288,56 @@ def train_belief(args, device):
                 vh += ((hb * b_un).sum(dim=1) / b_un.sum(dim=1).clamp_min(1.0)).sum().item()
                 vd += F.binary_cross_entropy_with_logits(out[:, 52:104], b_dg, reduction="sum").item() / 52.0
                 vb += F.cross_entropy(out[:, 104:116], b_bin, reduction="sum").item()
+                vdw_h += F.huber_loss(out[:, 116], b_dw / 60.0, delta=0.25, reduction="sum").item()
                 vmae += (out[:, 116] * 60.0 - b_dw).abs().sum().item()
                 vcnt += bs
+        val_total = (vh + 0.70 * vd + 0.65 * vb + 1.2 * vdw_h) / vcnt
+        marker = ""
+        if val_total < best_val:
+            best_val = val_total
+            best_ep = ep + 1
+            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            marker = " *BEST*"
         print(
-            f"  [BeliefNet ep {ep+1:2d}/{args.epochs}] train={loss_sum/max(1,nb):.4f} | "
-            f"val hold_bce={vh/vcnt:.4f} danger_bce={vd/vcnt:.4f} bin_ce={vb/vcnt:.4f} dw_mae={vmae/vcnt:.2f} pts"
+            f"  [BeliefNet ep {ep+1:2d}/{args.epochs}] train={loss_sum/max(1,nb):.4f} val={val_total:.4f} | "
+            f"hold_bce={vh/vcnt:.4f} danger_bce={vd/vcnt:.4f} bin_ce={vb/vcnt:.4f} dw_mae={vmae/vcnt:.2f} pts{marker}"
         )
 
+    if best_state is not None:
+        model.load_state_dict(best_state)
     model.save_ginnn(args.out)
-    print(f"[CUDA BeliefNet] Saved GINNN001 checkpoint to {args.out} ({time.time()-t0:.1f}s total)")
+    print(f"[CUDA BeliefNet] Saved best (ep {best_ep}, val={best_val:.4f}) GINNN001 checkpoint to {args.out} ({time.time()-t0:.1f}s total)")
 
 
 def train_value(args, device):
     t0 = time.time()
-    arr = load_value_datasets(args.data)
+    arr, counts = load_value_datasets(args.data)
     n = len(arr)
     print(f"[CUDA ValueNet] Loaded {n:,} samples in {time.time()-t0:.1f}s")
 
     rng = np.random.default_rng(args.seed)
-    perm = rng.permutation(n)
-    val_n = min(max(n // 20, 4096), 40000)
-    val_idx = perm[:val_n]
-    tr_idx = perm[val_n:]
+    tr_idx, val_idx = split_unleaked_blocks(counts, max_val_total=40000, guard_gap=64)
+    print(f"[CUDA ValueNet] Unleaked split: train={len(tr_idx):,} | val={len(val_idx):,}")
 
     dims = [VALUE_IN] + [int(d) for d in args.hidden.split(",")] + [VALUE_OUT]
     if args.resume and os.path.exists(args.resume):
         print(f"[CUDA ValueNet] Warm-starting from {args.resume}")
-        model = ResSiLUMlp.load_ginnn(args.resume).to(device)
+        model = ResSiLUMlp.load_ginnn(args.resume, dropout=args.dropout).to(device)
     else:
-        model = ResSiLUMlp(dims).to(device)
+        model = ResSiLUMlp(dims, dropout=args.dropout).to(device)
     n_params = sum(p.numel() for p in model.parameters())
-    print(f"[CUDA ValueNet] Arch={model.dims} ({n_params:,} params) on {device}")
+    print(f"[CUDA ValueNet] Arch={model.dims} ({n_params:,} params, drop={args.dropout}, wd={args.weight_decay}) on {device}")
 
-    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
+    opt = make_adamw(model, lr=args.lr, weight_decay=args.weight_decay)
     steps_per_ep = max(1, len(tr_idx) // args.batch)
     total_steps = steps_per_ep * args.epochs
     sched = torch.optim.lr_scheduler.OneCycleLR(
         opt, max_lr=args.lr, total_steps=total_steps, pct_start=0.08, anneal_strategy="cos"
     )
+
+    best_val = float("inf")
+    best_ep = 0
+    best_state = None
 
     for ep in range(args.epochs):
         model.train()
@@ -280,9 +353,6 @@ def train_value(args, device):
             b_gin = torch.from_numpy(sub["gin"].copy()).to(device, non_blocking=True)
             b_ka = torch.from_numpy(sub["ka"].copy()).to(device, non_blocking=True)
             b_has_ka = torch.from_numpy(((sub["flags"] & 1) != 0).astype(np.float32)).to(device, non_blocking=True)
-            b_has_pol = torch.from_numpy(((sub["flags"] & 2) != 0).astype(np.float32)).to(device, non_blocking=True)
-            b_pmask = torch.from_numpy(unpack_u64_52(sub["pmask"])).to(device, non_blocking=True)
-            b_pprobs = torch.from_numpy(sub["pprobs"].copy()).to(device, non_blocking=True)
 
             out = model(bx)
             loss_wp = F.binary_cross_entropy_with_logits(out[:, 0], b_wp)
@@ -290,12 +360,6 @@ def train_value(args, device):
             loss_gin = F.binary_cross_entropy_with_logits(out[:, 2], b_gin)
             ka_err = F.huber_loss(out[:, 3], b_ka, delta=0.5, reduction="none")
             loss_ka = (ka_err * b_has_ka).sum() / b_has_ka.sum().clamp_min(1.0)
-
-            # Masked softmax cross-entropy for CFR policy head
-            pol_logits = out[:, 4:56].masked_fill(b_pmask < 0.5, -1e9)
-            log_p = F.log_softmax(pol_logits, dim=1)
-            pol_ce = -(b_pprobs * log_p.clamp_min(-30.0)).sum(dim=1)
-            loss_pol = (pol_ce * b_has_pol).sum() / b_has_pol.sum().clamp_min(1.0)
 
             loss = 1.4 * loss_wp + 0.9 * loss_pts + 0.35 * loss_gin + 0.6 * loss_ka
             opt.zero_grad(set_to_none=True)
@@ -306,9 +370,9 @@ def train_value(args, device):
             loss_sum += loss.item()
             nb += 1
 
-        # Validation
         model.eval()
-        vbrier, vmae, vpol, vcnt = 0.0, 0.0, 0.0, 0
+        vwp_bce, vpts_h, vgin_bce, vka_sum, vka_cnt = 0.0, 0.0, 0.0, 0.0, 0.0
+        vbrier, vmae, vcnt = 0.0, 0.0, 0
         with torch.no_grad():
             for s in range(0, len(val_idx), args.batch):
                 idx = val_idx[s:s + args.batch]
@@ -316,23 +380,36 @@ def train_value(args, device):
                 bx = torch.from_numpy(sub["x"].copy()).to(device)
                 b_wp = torch.from_numpy(sub["wp"].copy()).to(device)
                 b_pts = torch.from_numpy(sub["pts"].copy()).to(device)
-                b_pmask = torch.from_numpy(unpack_u64_52(sub["pmask"])).to(device)
-                b_pprobs = torch.from_numpy(sub["pprobs"].copy()).to(device)
+                b_gin = torch.from_numpy(sub["gin"].copy()).to(device)
+                b_ka = torch.from_numpy(sub["ka"].copy()).to(device)
+                b_has_ka = torch.from_numpy(((sub["flags"] & 1) != 0).astype(np.float32)).to(device)
                 out = model(bx)
+                vwp_bce += F.binary_cross_entropy_with_logits(out[:, 0], b_wp, reduction="sum").item()
+                vpts_h += F.huber_loss(out[:, 1], b_pts, delta=0.5, reduction="sum").item()
+                vgin_bce += F.binary_cross_entropy_with_logits(out[:, 2], b_gin, reduction="sum").item()
+                ka_err = F.huber_loss(out[:, 3], b_ka, delta=0.5, reduction="none")
+                vka_sum += (ka_err * b_has_ka).sum().item()
+                vka_cnt += b_has_ka.sum().item()
                 wp_pred = torch.sigmoid(out[:, 0])
                 vbrier += ((wp_pred - b_wp) ** 2).sum().item()
                 vmae += ((out[:, 1] - b_pts) * 40.0).abs().sum().item()
-                pol_logits = out[:, 4:56].masked_fill(b_pmask < 0.5, -1e9)
-                log_p = F.log_softmax(pol_logits, dim=1)
-                vpol += (-(b_pprobs * log_p.clamp_min(-30.0)).sum(dim=1)).sum().item()
                 vcnt += len(idx)
+        val_total = (1.4 * vwp_bce + 0.9 * vpts_h + 0.35 * vgin_bce) / vcnt + (0.6 * vka_sum / max(1.0, vka_cnt))
+        marker = ""
+        if val_total < best_val:
+            best_val = val_total
+            best_ep = ep + 1
+            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            marker = " *BEST*"
         print(
-            f"  [ValueNet  ep {ep+1:2d}/{args.epochs}] train={loss_sum/max(1,nb):.4f} | "
-            f"val wp_brier={vbrier/vcnt:.4f} pts_mae={vmae/vcnt:.2f} pol_ce={vpol/vcnt:.4f}"
+            f"  [ValueNet  ep {ep+1:2d}/{args.epochs}] train={loss_sum/max(1,nb):.4f} val={val_total:.4f} | "
+            f"wp_brier={vbrier/vcnt:.4f} pts_mae={vmae/vcnt:.2f}{marker}"
         )
 
+    if best_state is not None:
+        model.load_state_dict(best_state)
     model.save_ginnn(args.out)
-    print(f"[CUDA ValueNet] Saved GINNN001 checkpoint to {args.out} ({time.time()-t0:.1f}s total)")
+    print(f"[CUDA ValueNet] Saved best (ep {best_ep}, val={best_val:.4f}) GINNN001 checkpoint to {args.out} ({time.time()-t0:.1f}s total)")
 
 
 def main():
@@ -345,6 +422,8 @@ def main():
     ap.add_argument("--epochs", type=int, default=14)
     ap.add_argument("--batch", type=int, default=2048)
     ap.add_argument("--lr", type=float, default=1.5e-3)
+    ap.add_argument("--dropout", type=float, default=0.15)
+    ap.add_argument("--weight-decay", type=float, default=1e-2)
     ap.add_argument("--seed", type=int, default=2026)
     args = ap.parse_args()
 

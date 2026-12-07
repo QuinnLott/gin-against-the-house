@@ -1,7 +1,12 @@
 //! Bayesian Opponent Belief State, Card-Level Probability Matrix,
 //! Card Danger Estimation, and Calibrated Importance-Weighted Posterior World Sampler.
 
-use crate::belief_net::{dw_to_bin, get_global_belief_net, predict_belief, NeuralBeliefPred};
+use std::sync::Arc;
+
+use crate::belief_net::{
+    dw_to_bin, get_global_belief_ensemble, predict_belief, predict_belief_ensemble,
+    NeuralBeliefPred,
+};
 use crate::cards::{card_pts, deadwood_mask, melds3_mask, Rng};
 use crate::game::{LogKind, PlayerView};
 use crate::nn::Mlp;
@@ -260,12 +265,43 @@ pub fn partner_pairs(p: u8, ok_mask: u64, out: &mut [[u8; 2]; 12]) -> usize {
 
 impl PublicInfo {
     pub fn derive(v: &PlayerView, profile: &MatchOpponentProfile) -> Self {
-        let global = get_global_belief_net();
-        Self::derive_with_net(v, profile, global.as_deref())
+        let global = get_global_belief_ensemble();
+        Self::derive_with_nets(v, profile, &global)
     }
 
     pub fn derive_analytical_only(v: &PlayerView, profile: &MatchOpponentProfile) -> Self {
         Self::derive_with_net(v, profile, None)
+    }
+
+    pub fn derive_with_nets(
+        v: &PlayerView,
+        profile: &MatchOpponentProfile,
+        nets: &[Arc<Mlp>],
+    ) -> Self {
+        let mut info = Self::derive_with_net(v, profile, None);
+        if !nets.is_empty() {
+            let pred = if nets.len() == 1 {
+                predict_belief(&nets[0], v, &info, profile)
+            } else {
+                predict_belief_ensemble(nets, v, &info, profile)
+            };
+            info.fuse_neural_belief(pred);
+        }
+        info
+    }
+
+    fn fuse_neural_belief(&mut self, pred: NeuralBeliefPred) {
+        for c in 0..52 {
+            if (self.known_opp_mask & (1u64 << c)) != 0 {
+                self.hold_prob[c] = 1.0;
+            } else if (self.free_mask & (1u64 << c)) != 0 {
+                self.hold_prob[c] = (0.72 * pred.hold_prob[c] + 0.28 * self.hold_prob[c]).clamp(0.004, 0.98);
+            } else {
+                self.hold_prob[c] = 0.0;
+            }
+            self.card_danger[c] = (0.78 * pred.card_danger[c] + 0.22 * self.card_danger[c]).clamp(0.0, 1.0);
+        }
+        self.neural = Some(pred);
     }
 
     pub fn derive_with_net(v: &PlayerView, profile: &MatchOpponentProfile, belief_net: Option<&Mlp>) -> Self {
@@ -374,18 +410,7 @@ impl PublicInfo {
         info.compute_analytical_beliefs();
         if let Some(net) = belief_net {
             let pred = predict_belief(net, v, &info, profile);
-            // Fuse Neural BeliefNet with analytical hard-constraint beliefs!
-            for c in 0..52 {
-                if (info.known_opp_mask & (1u64 << c)) != 0 {
-                    info.hold_prob[c] = 1.0;
-                } else if (info.free_mask & (1u64 << c)) != 0 {
-                    info.hold_prob[c] = (0.72 * pred.hold_prob[c] + 0.28 * info.hold_prob[c]).clamp(0.004, 0.98);
-                } else {
-                    info.hold_prob[c] = 0.0;
-                }
-                info.card_danger[c] = (0.78 * pred.card_danger[c] + 0.22 * info.card_danger[c]).clamp(0.0, 1.0);
-            }
-            info.neural = Some(pred);
+            info.fuse_neural_belief(pred);
         }
         info
     }
@@ -620,12 +645,12 @@ fn importance_weight(info: &PublicInfo, h_mask: u64, arch: OppArchetype) -> (f64
 /// Applies exact Radon-Nikodym importance-ratio reweighting across a batch of sampled worlds
 /// so their empirical deadwood bin distribution matches `BeliefNet`'s predicted `dw_dist`
 /// WITHOUT double-counting or squaring the proposal distribution!
-pub fn align_worlds_to_neural_belief(info: &PublicInfo, worlds: &mut [World]) {
+pub fn align_worlds_to_neural_belief(info: &PublicInfo, worlds: &mut [World], rn_exp: f64) {
     let nb = match info.neural {
         Some(ref b) => b,
         None => return,
     };
-    if worlds.len() < 32 {
+    if worlds.len() < 32 || rn_exp <= 1e-6 {
         return;
     }
     let mut emp_bin = [0.0f64; 12];
@@ -638,12 +663,14 @@ pub fn align_worlds_to_neural_belief(info: &PublicInfo, worlds: &mut [World]) {
     if w_tot <= 1e-12 {
         return;
     }
+    let lo_clamp = if rn_exp > 0.60 { 0.25 } else { 0.35 };
+    let hi_clamp = if rn_exp > 0.60 { 4.0 } else { 2.8 };
     let mut ratios = [1.0f64; 12];
     for b in 0..12 {
         let q = (emp_bin[b] / w_tot).max(0.005);
         let p = nb.dw_dist[b].clamp(0.005, 0.90);
-        // Smooth geometric tilt (exponent 0.55) prevents weight degeneracy while matching BeliefNet!
-        ratios[b] = (p / q).powf(0.55).clamp(0.35, 2.8);
+        // Smooth geometric Radon-Nikodym tilt prevents weight degeneracy while matching BeliefNet!
+        ratios[b] = (p / q).powf(rn_exp).clamp(lo_clamp, hi_clamp);
     }
     for w in worlds.iter_mut() {
         let b = dw_to_bin(w.opp_dw);

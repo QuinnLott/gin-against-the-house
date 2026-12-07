@@ -25,20 +25,33 @@ pub struct NeuralValuePred {
     pub policy_logits: [f32; 52],
 }
 
-static GLOBAL_VALUE_NET: OnceLock<RwLock<Option<Arc<Mlp>>>> = OnceLock::new();
+static GLOBAL_VALUE_NETS: OnceLock<RwLock<Vec<Arc<Mlp>>>> = OnceLock::new();
 
-fn value_cell() -> &'static RwLock<Option<Arc<Mlp>>> {
-    GLOBAL_VALUE_NET.get_or_init(|| RwLock::new(None))
+fn value_cell() -> &'static RwLock<Vec<Arc<Mlp>>> {
+    GLOBAL_VALUE_NETS.get_or_init(|| RwLock::new(Vec::new()))
 }
 
 pub fn set_global_value_net(net: Option<Arc<Mlp>>) {
     if let Ok(mut g) = value_cell().write() {
-        *g = net;
+        g.clear();
+        if let Some(n) = net {
+            g.push(n);
+        }
+    }
+}
+
+pub fn set_global_value_ensemble(nets: Vec<Arc<Mlp>>) {
+    if let Ok(mut g) = value_cell().write() {
+        *g = nets;
     }
 }
 
 pub fn get_global_value_net() -> Option<Arc<Mlp>> {
-    value_cell().read().ok().and_then(|g| g.clone())
+    value_cell().read().ok().and_then(|g| g.first().cloned())
+}
+
+pub fn get_global_value_ensemble() -> Vec<Arc<Mlp>> {
+    value_cell().read().map(|g| g.clone()).unwrap_or_default()
 }
 
 pub fn load_global_value_net<P: AsRef<Path>>(path: P) -> std::io::Result<Arc<Mlp>> {
@@ -49,6 +62,10 @@ pub fn load_global_value_net<P: AsRef<Path>>(path: P) -> std::io::Result<Arc<Mlp
 
 pub fn new_value_net(rng: &mut Rng) -> Mlp {
     Mlp::new(&[VALUE_IN, 384, 384, 256, VALUE_OUT], rng)
+}
+
+pub fn new_value_net_wide(rng: &mut Rng) -> Mlp {
+    Mlp::new(&[VALUE_IN, 512, 512, 512, 256, VALUE_OUT], rng)
 }
 
 /// Second-order belief summary: what public information WE have leaked to the opponent!
@@ -425,4 +442,20 @@ pub fn predict_value(net: &Mlp, feats: &[f32; VALUE_IN]) -> NeuralValuePred {
         knock_adv: (raw[3] as f64).clamp(-1.0, 1.0),
         policy_logits,
     }
+}
+
+/// Batched AMX inference across 1 or more `ApexValueNet` models (averages raw outputs!).
+pub fn forward_batch_value_ensemble(nets: &[Arc<Mlp>], batch_x: &[f32], batch: usize) -> Vec<f32> {
+    if nets.len() == 1 {
+        return nets[0].forward_batch_infer(batch_x, batch);
+    }
+    let mut avg = vec![0.0f32; batch * VALUE_OUT];
+    let inv = 1.0 / (nets.len().max(1) as f32);
+    for net in nets {
+        let out = net.forward_batch_infer(batch_x, batch);
+        for i in 0..avg.len() {
+            avg[i] += out[i] * inv;
+        }
+    }
+    avg
 }

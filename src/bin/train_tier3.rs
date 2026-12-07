@@ -15,8 +15,8 @@ use std::time::Instant;
 
 use gin_house::belief::{MatchOpponentProfile, OppArchetype, PublicInfo};
 use gin_house::belief_net::{
-    dw_to_bin, extract_belief_features, new_belief_net, predict_belief, BELIEF_IN, BELIEF_OUT,
-    DW_BINS,
+    dw_to_bin, extract_belief_features, new_belief_net, new_belief_net_wide, predict_belief,
+    BELIEF_IN, BELIEF_OUT, DW_BINS,
 };
 use gin_house::cards::{deadwood_mask, melds3_mask, Rng};
 use gin_house::eval::{apex_rollout_action, ApexWeights, MatchEquity};
@@ -25,7 +25,7 @@ use gin_house::legacy_bot::{original_house_move, plus_policy_action};
 use gin_house::nn::{sigmoid, AdamW, Mlp};
 use gin_house::search::{extract_my_second_order, search_best_move, SearchConfig};
 use gin_house::value_net::{
-    extract_value_features, new_value_net, VALUE_IN, VALUE_OUT,
+    extract_value_features, new_value_net, new_value_net_wide, VALUE_IN, VALUE_OUT,
 };
 
 #[derive(Clone)]
@@ -285,7 +285,8 @@ fn generate_rebel_selfplay_data(
                     let dealer = (h_idx % 2) as u8;
                     let mut g = GameState::deal_random(&mut rng, dealer);
                     let prof = MatchOpponentProfile::default();
-                    // 75% pure ReBeL self-play, 15% vs Original House, 10% vs PLUS for anti-forgetting diversity!
+                    // 65% pure ReBeL self-play, 20% vs Original House, 10% vs PLUS, 5% vs ApexRollout
+                    // for maximum anti-forgetting & cross-style robustness!
                     let opp_mode = h_idx % 20;
 
                     struct PendingReBel {
@@ -324,14 +325,18 @@ fn generate_rebel_selfplay_data(
                             });
                         }
 
-                        let (act, search_res) = if p == 0 || opp_mode < 15 {
+                        let (act, search_res) = if p == 0 || opp_mode < 13 {
                             let res = search_best_move(&v, &prof, &cfg, rng.next_u64());
                             (res.best_action, Some(res))
-                        } else if opp_mode < 18 {
+                        } else if opp_mode < 17 {
                             (original_house_move(&v, &mut rng), None)
-                        } else {
+                        } else if opp_mode < 19 {
                             let st = FastState::from_view_and_world(&v, 0, &[]);
                             (plus_policy_action(&st), None)
+                        } else {
+                            let st = FastState::from_view_and_world(&v, 0, &[]);
+                            let aw = ApexWeights::default();
+                            (apex_rollout_action(&st, v.score[0], v.score[1], OppArchetype::AggressiveKnocker, &aw), None)
                         };
 
                         // Record ReBeL Value + CFR Policy targets on Disc turns played by our Search!
@@ -466,22 +471,76 @@ fn generate_rebel_selfplay_data(
     (all_b, all_v)
 }
 
-/// Trains `BeliefNet` using AMX BLAS `cblas_sgemm` AdamW with cosine LR schedule.
-/// Returns validation metrics: (hold_bce, danger_bce, dw_bin_ce, dw_mae).
+fn eval_belief_val(net: &Mlp, val_slice: &[BeliefSample], batch_size: usize) -> (f64, f64, f64, f64, f64) {
+    let mut hold_bce = 0.0f64;
+    let mut hold_cnt = 0usize;
+    let mut dang_bce = 0.0f64;
+    let mut dang_cnt = 0usize;
+    let mut bin_ce = 0.0f64;
+    let mut dw_mae = 0.0f64;
+    for chunk in val_slice.chunks(batch_size) {
+        let bs = chunk.len();
+        let mut vx = vec![0.0f32; bs * BELIEF_IN];
+        for (bi, s) in chunk.iter().enumerate() {
+            vx[bi * BELIEF_IN..(bi + 1) * BELIEF_IN].copy_from_slice(&s.x);
+        }
+        let out = net.forward_batch_infer(&vx, bs);
+        for (bi, s) in chunk.iter().enumerate() {
+            let row = &out[bi * BELIEF_OUT..(bi + 1) * BELIEF_OUT];
+            let mut um = s.unseen_mask;
+            while um != 0 {
+                let c = um.trailing_zeros() as usize;
+                um &= um - 1;
+                let p = sigmoid(row[c]).clamp(1e-6, 1.0 - 1e-6) as f64;
+                let y = if (s.opp_mask & (1u64 << c)) != 0 { 1.0 } else { 0.0 };
+                hold_bce -= y * p.ln() + (1.0 - y) * (1.0 - p).ln();
+                hold_cnt += 1;
+            }
+            for c in 0..52 {
+                let p = sigmoid(row[52 + c]).clamp(1e-6, 1.0 - 1e-6) as f64;
+                let y = if (s.danger_mask & (1u64 << c)) != 0 { 1.0 } else { 0.0 };
+                dang_bce -= y * p.ln() + (1.0 - y) * (1.0 - p).ln();
+                dang_cnt += 1;
+            }
+            let mut max_l = f32::NEG_INFINITY;
+            for k in 0..DW_BINS { if row[104 + k] > max_l { max_l = row[104 + k]; } }
+            let mut z = 0.0f64;
+            for k in 0..DW_BINS { z += ((row[104 + k] - max_l) as f64).exp(); }
+            let pt = (((row[104 + s.opp_dw_bin as usize] - max_l) as f64).exp() / z).max(1e-6);
+            bin_ce -= pt.ln();
+            dw_mae += ((row[116] * 60.0) - s.opp_dw as f32).abs() as f64;
+        }
+    }
+    let vn = val_slice.len().max(1) as f64;
+    let hb = hold_bce / hold_cnt.max(1) as f64;
+    let db = dang_bce / dang_cnt.max(1) as f64;
+    let bc = bin_ce / vn;
+    let dm = dw_mae / vn;
+    let composite = hb + 0.70 * db + 0.65 * bc + 0.02 * dm;
+    (composite, hb, db, bc, dm)
+}
+
+/// Trains `BeliefNet` using AMX BLAS `cblas_sgemm` AdamW with residual dropout,
+/// unleaked contiguous tail validation (64-sample guard gap), and best-checkpoint early stopping!
+/// Returns best validation metrics: (hold_bce, danger_bce, dw_bin_ce, dw_mae).
 fn train_belief_net(
     net: &mut Mlp,
     samples: &[BeliefSample],
     epochs: usize,
     batch_size: usize,
     lr_max: f32,
+    drop_p: f32,
+    wd: f32,
     seed: u64,
 ) -> (f64, f64, f64, f64) {
     let n = samples.len();
-    if n < batch_size * 2 {
+    if n < batch_size * 2 + 128 {
         return (0.0, 0.0, 0.0, 0.0);
     }
+    let guard_gap = 64usize;
     let val_n = (n / 15).clamp(2048, 25_000).min(n / 4);
-    let train_n = n - val_n;
+    let train_n = n - val_n - guard_gap;
+    let val_slice = &samples[n - val_n..];
 
     let mut opt = AdamW::new(net);
     let mut rng = Rng::from_seed(seed);
@@ -492,6 +551,10 @@ fn train_belief_net(
     let mut bx = vec![0.0f32; batch_size * BELIEF_IN];
     let mut d_out = vec![0.0f32; batch_size * BELIEF_OUT];
 
+    let mut best_net = net.clone();
+    let mut best_val = eval_belief_val(net, val_slice, batch_size);
+    let mut best_ep = 0usize;
+
     for ep in 0..epochs {
         rng.shuffle(&mut indices);
         let mut ep_loss = 0.0f64;
@@ -500,7 +563,7 @@ fn train_belief_net(
             for (bi, &idx) in chunk.iter().enumerate() {
                 bx[bi * BELIEF_IN..(bi + 1) * BELIEF_IN].copy_from_slice(&samples[idx].x);
             }
-            let (out, cache) = net.forward_batch_train(&bx, batch_size);
+            let (out, cache) = net.forward_batch_train_dropout(&bx, batch_size, drop_p, &mut rng);
             d_out.fill(0.0);
             let inv_b = 1.0 / (batch_size as f32);
 
@@ -573,85 +636,112 @@ fn train_belief_net(
                 let cp = (prog - 0.06) / 0.94;
                 lr_max * (0.05 + 0.95 * 0.5 * (1.0 + (std::f32::consts::PI * cp).cos()))
             };
-            opt.step_update(net, lr, 1e-4, 2.0);
+            opt.step_update(net, lr, wd, 2.0);
             nb += 1;
         }
-        if ep == 0 || ep + 1 == epochs || (ep + 1) % 2 == 0 {
+        let v_cur = eval_belief_val(net, val_slice, batch_size);
+        let improved = v_cur.0 < best_val.0;
+        if improved {
+            best_val = v_cur;
+            best_net = net.clone();
+            best_ep = ep + 1;
+        }
+        if ep == 0 || ep + 1 == epochs || (ep + 1) % 2 == 0 || improved {
             log_line(&format!(
-                "  [BeliefNet] epoch {}/{} train_loss={:.4}",
+                "  [BeliefNet] ep {}/{} train={:.4} val={:.4} (hold={:.4} bin={:.4} mae={:.2}){}",
                 ep + 1,
                 epochs,
-                ep_loss / (nb * batch_size).max(1) as f64
+                ep_loss / (nb * batch_size).max(1) as f64,
+                v_cur.0,
+                v_cur.1,
+                v_cur.3,
+                v_cur.4,
+                if improved { " *" } else { "" }
             ));
         }
     }
 
-    // Validation evaluation
-    let mut hold_bce = 0.0f64;
-    let mut hold_cnt = 0usize;
-    let mut dang_bce = 0.0f64;
-    let mut dang_cnt = 0usize;
-    let mut bin_ce = 0.0f64;
-    let mut dw_mae = 0.0f64;
-    let val_slice = &samples[train_n..];
+    *net = best_net;
+    log_line(&format!("  [BeliefNet] restored best val checkpoint from epoch {}", best_ep));
+    (best_val.1, best_val.2, best_val.3, best_val.4)
+}
+
+fn eval_value_val(net: &Mlp, val_slice: &[ValueSample], batch_size: usize) -> (f64, f64, f64, f64) {
+    let mut brier = 0.0f64;
+    let mut wp_bce = 0.0f64;
+    let mut pts_mae = 0.0f64;
+    let mut pol_ce = 0.0f64;
     for chunk in val_slice.chunks(batch_size) {
         let bs = chunk.len();
-        let mut vx = vec![0.0f32; bs * BELIEF_IN];
+        let mut vx = vec![0.0f32; bs * VALUE_IN];
         for (bi, s) in chunk.iter().enumerate() {
-            vx[bi * BELIEF_IN..(bi + 1) * BELIEF_IN].copy_from_slice(&s.x);
+            vx[bi * VALUE_IN..(bi + 1) * VALUE_IN].copy_from_slice(&s.x);
         }
         let out = net.forward_batch_infer(&vx, bs);
         for (bi, s) in chunk.iter().enumerate() {
-            let row = &out[bi * BELIEF_OUT..(bi + 1) * BELIEF_OUT];
-            let mut um = s.unseen_mask;
-            while um != 0 {
-                let c = um.trailing_zeros() as usize;
-                um &= um - 1;
-                let p = sigmoid(row[c]).clamp(1e-6, 1.0 - 1e-6) as f64;
-                let y = if (s.opp_mask & (1u64 << c)) != 0 { 1.0 } else { 0.0 };
-                hold_bce -= y * p.ln() + (1.0 - y) * (1.0 - p).ln();
-                hold_cnt += 1;
+            let row = &out[bi * VALUE_OUT..(bi + 1) * VALUE_OUT];
+            let wp = (sigmoid(row[0]) as f64).clamp(1e-6, 1.0 - 1e-6);
+            let t = s.target_wp as f64;
+            let d = wp - t;
+            brier += d * d;
+            wp_bce -= t * wp.ln() + (1.0 - t) * (1.0 - wp).ln();
+            pts_mae += ((row[1] - s.target_pts) * 40.0).abs() as f64;
+            if s.has_policy && s.policy_mask != 0 {
+                let mut max_l = f32::NEG_INFINITY;
+                let mut m = s.policy_mask;
+                while m != 0 {
+                    let c = m.trailing_zeros() as usize;
+                    m &= m - 1;
+                    if row[4 + c] > max_l { max_l = row[4 + c]; }
+                }
+                let mut z = 0.0f64;
+                let mut m2 = s.policy_mask;
+                while m2 != 0 {
+                    let c = m2.trailing_zeros() as usize;
+                    m2 &= m2 - 1;
+                    z += ((row[4 + c] - max_l) as f64).exp();
+                }
+                let mut m3 = s.policy_mask;
+                while m3 != 0 {
+                    let c = m3.trailing_zeros() as usize;
+                    m3 &= m3 - 1;
+                    if s.policy_probs[c] > 0.0 {
+                        let pc = (((row[4 + c] - max_l) as f64).exp() / z).max(1e-6);
+                        pol_ce -= (s.policy_probs[c] as f64) * pc.ln();
+                    }
+                }
             }
-            for c in 0..52 {
-                let p = sigmoid(row[52 + c]).clamp(1e-6, 1.0 - 1e-6) as f64;
-                let y = if (s.danger_mask & (1u64 << c)) != 0 { 1.0 } else { 0.0 };
-                dang_bce -= y * p.ln() + (1.0 - y) * (1.0 - p).ln();
-                dang_cnt += 1;
-            }
-            let mut max_l = f32::NEG_INFINITY;
-            for k in 0..DW_BINS { if row[104 + k] > max_l { max_l = row[104 + k]; } }
-            let mut z = 0.0f64;
-            for k in 0..DW_BINS { z += ((row[104 + k] - max_l) as f64).exp(); }
-            let pt = (((row[104 + s.opp_dw_bin as usize] - max_l) as f64).exp() / z).max(1e-6);
-            bin_ce -= pt.ln();
-            dw_mae += ((row[116] * 60.0) - s.opp_dw as f32).abs() as f64;
         }
     }
     let vn = val_slice.len().max(1) as f64;
-    (
-        hold_bce / hold_cnt.max(1) as f64,
-        dang_bce / dang_cnt.max(1) as f64,
-        bin_ce / vn,
-        dw_mae / vn,
-    )
+    let br = brier / vn;
+    let pm = pts_mae / vn;
+    let pc = pol_ce / vn;
+    let composite = (wp_bce / vn) + 0.015 * pm;
+    (composite, br, pm, pc)
 }
 
-/// Trains `ApexValueNet` using AMX BLAS AdamW with cosine LR schedule.
-/// Returns validation metrics: (wp_brier, pts_mae, policy_ce).
+/// Trains `ApexValueNet` using AMX BLAS AdamW with residual dropout,
+/// unleaked contiguous tail validation (64-sample guard gap), and best-checkpoint early stopping!
+/// Returns best validation metrics: (wp_brier, pts_mae, policy_ce).
 fn train_value_net(
     net: &mut Mlp,
     samples: &[ValueSample],
     epochs: usize,
     batch_size: usize,
     lr_max: f32,
+    drop_p: f32,
+    wd: f32,
     seed: u64,
 ) -> (f64, f64, f64) {
     let n = samples.len();
-    if n < batch_size * 2 {
+    if n < batch_size * 2 + 128 {
         return (0.0, 0.0, 0.0);
     }
+    let guard_gap = 64usize;
     let val_n = (n / 15).clamp(2048, 25_000).min(n / 4);
-    let train_n = n - val_n;
+    let train_n = n - val_n - guard_gap;
+    let val_slice = &samples[n - val_n..];
 
     let mut opt = AdamW::new(net);
     let mut rng = Rng::from_seed(seed);
@@ -662,6 +752,10 @@ fn train_value_net(
     let mut bx = vec![0.0f32; batch_size * VALUE_IN];
     let mut d_out = vec![0.0f32; batch_size * VALUE_OUT];
 
+    let mut best_net = net.clone();
+    let mut best_val = eval_value_val(net, val_slice, batch_size);
+    let mut best_ep = 0usize;
+
     for ep in 0..epochs {
         rng.shuffle(&mut indices);
         let mut ep_loss = 0.0f64;
@@ -670,7 +764,7 @@ fn train_value_net(
             for (bi, &idx) in chunk.iter().enumerate() {
                 bx[bi * VALUE_IN..(bi + 1) * VALUE_IN].copy_from_slice(&samples[idx].x);
             }
-            let (out, cache) = net.forward_batch_train(&bx, batch_size);
+            let (out, cache) = net.forward_batch_train_dropout(&bx, batch_size, drop_p, &mut rng);
             d_out.fill(0.0);
             let inv_b = 1.0 / (batch_size as f32);
 
@@ -715,66 +809,33 @@ fn train_value_net(
                 let cp = (prog - 0.06) / 0.94;
                 lr_max * (0.05 + 0.95 * 0.5 * (1.0 + (std::f32::consts::PI * cp).cos()))
             };
-            opt.step_update(net, lr, 1e-4, 2.0);
+            opt.step_update(net, lr, wd, 2.0);
             nb += 1;
         }
-        if ep == 0 || ep + 1 == epochs || (ep + 1) % 2 == 0 {
+        let v_cur = eval_value_val(net, val_slice, batch_size);
+        let improved = v_cur.0 < best_val.0;
+        if improved {
+            best_val = v_cur;
+            best_net = net.clone();
+            best_ep = ep + 1;
+        }
+        if ep == 0 || ep + 1 == epochs || (ep + 1) % 2 == 0 || improved {
             log_line(&format!(
-                "  [ValueNet]  epoch {}/{} train_wp_bce={:.4}",
+                "  [ValueNet]  ep {}/{} train_wp_bce={:.4} val={:.4} (brier={:.4} pts_mae={:.2}){}",
                 ep + 1,
                 epochs,
-                ep_loss / (nb * batch_size).max(1) as f64
+                ep_loss / (nb * batch_size).max(1) as f64,
+                v_cur.0,
+                v_cur.1,
+                v_cur.2,
+                if improved { " *" } else { "" }
             ));
         }
     }
 
-    // Validation evaluation
-    let mut brier = 0.0f64;
-    let mut pts_mae = 0.0f64;
-    let mut pol_ce = 0.0f64;
-    let val_slice = &samples[train_n..];
-    for chunk in val_slice.chunks(batch_size) {
-        let bs = chunk.len();
-        let mut vx = vec![0.0f32; bs * VALUE_IN];
-        for (bi, s) in chunk.iter().enumerate() {
-            vx[bi * VALUE_IN..(bi + 1) * VALUE_IN].copy_from_slice(&s.x);
-        }
-        let out = net.forward_batch_infer(&vx, bs);
-        for (bi, s) in chunk.iter().enumerate() {
-            let row = &out[bi * VALUE_OUT..(bi + 1) * VALUE_OUT];
-            let wp = sigmoid(row[0]) as f64;
-            let d = wp - s.target_wp as f64;
-            brier += d * d;
-            pts_mae += ((row[1] - s.target_pts) * 40.0).abs() as f64;
-            if s.has_policy && s.policy_mask != 0 {
-                let mut max_l = f32::NEG_INFINITY;
-                let mut m = s.policy_mask;
-                while m != 0 {
-                    let c = m.trailing_zeros() as usize;
-                    m &= m - 1;
-                    if row[4 + c] > max_l { max_l = row[4 + c]; }
-                }
-                let mut z = 0.0f64;
-                let mut m2 = s.policy_mask;
-                while m2 != 0 {
-                    let c = m2.trailing_zeros() as usize;
-                    m2 &= m2 - 1;
-                    z += ((row[4 + c] - max_l) as f64).exp();
-                }
-                let mut m3 = s.policy_mask;
-                while m3 != 0 {
-                    let c = m3.trailing_zeros() as usize;
-                    m3 &= m3 - 1;
-                    if s.policy_probs[c] > 0.0 {
-                        let pc = (((row[4 + c] - max_l) as f64).exp() / z).max(1e-6);
-                        pol_ce -= (s.policy_probs[c] as f64) * pc.ln();
-                    }
-                }
-            }
-        }
-    }
-    let vn = val_slice.len().max(1) as f64;
-    (brier / vn, pts_mae / vn, pol_ce / vn)
+    *net = best_net;
+    log_line(&format!("  [ValueNet]  restored best val checkpoint from epoch {}", best_ep));
+    (best_val.1, best_val.2, best_val.3)
 }
 
 /// Runs a parallel head-to-head full-100-point-match Gatekeeper series!
@@ -817,6 +878,21 @@ fn run_gatekeeper(
                             } else {
                                 original_house_move(&v, &mut rng)
                             };
+                            if matches!(act, Action::Take) {
+                                if p == 1 {
+                                    prof_a.total_opp_takes += 1;
+                                    prof_a.total_opp_turns += 1;
+                                } else {
+                                    prof_b.total_opp_takes += 1;
+                                    prof_b.total_opp_turns += 1;
+                                }
+                            } else if matches!(act, Action::Stock) {
+                                if p == 1 {
+                                    prof_a.total_opp_turns += 1;
+                                } else {
+                                    prof_b.total_opp_turns += 1;
+                                }
+                            }
                             g.act(act).expect("legal move");
                         }
                         hands += 1;
@@ -930,6 +1006,32 @@ fn arg_str<'a>(args: &'a [String], flag: &str, default: &'a str) -> &'a str {
     default
 }
 
+fn arg_f32(args: &[String], flag: &str, default: f32) -> f32 {
+    for i in 0..args.len() {
+        if args[i] == flag && i + 1 < args.len() {
+            if let Ok(v) = args[i + 1].parse() {
+                return v;
+            }
+        }
+    }
+    default
+}
+
+fn has_flag(args: &[String], flag: &str) -> bool {
+    args.iter().any(|a| a == flag)
+}
+
+fn load_ensemble_csv(csv: &str) -> Vec<Arc<Mlp>> {
+    let mut nets = Vec::new();
+    for raw in csv.split(',') {
+        let p = raw.trim();
+        if !p.is_empty() && Path::new(p).exists() {
+            nets.push(Arc::new(Mlp::load(p).expect(&format!("load {}", p))));
+        }
+    }
+    nets
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     let mode = arg_str(&args, "--mode", "full");
@@ -940,16 +1042,119 @@ fn main() {
     let epochs = arg_val(&args, "--epochs", 8);
     let batch_size = arg_val(&args, "--batch", 512);
     let export_dir = arg_str(&args, "--export-dir", "");
+    let wide = has_flag(&args, "--wide");
+    let drop_p = arg_f32(&args, "--dropout", 0.08);
+    let wd = arg_f32(&args, "--wd", 6e-4);
+    let prefix = arg_str(&args, "--prefix", "");
+    let seed_arg = arg_val(&args, "--seed", 2026001) as u64;
+
+    let belief_apex_path = format!("models/belief_{}apex.bin", prefix);
+    let value_apex_path = format!("models/value_{}apex.bin", prefix);
 
     fs::create_dir_all("models").ok();
     let t_start = Instant::now();
     log_line(&format!(
         "\n======================================================================\n\
-         TIER 3 ReBeL / CFR+ SELF-PLAY TRAINING PIPELINE (mode={})\n\
+         TIER 3 ReBeL / CFR+ SELF-PLAY TRAINING PIPELINE (mode={} wide={} drop={:.2} wd={:.1e} prefix='{}')\n\
          boot_hands={} | gens={} | rebel_hands/gen={} | gate_matches={} | epochs={}\n\
          ======================================================================",
-        mode, boot_hands, rebel_gens, rebel_hands, gate_matches, epochs
+        mode, wide, drop_p, wd, prefix, boot_hands, rebel_gens, rebel_hands, gate_matches, epochs
     ));
+
+    // Arena mode: evaluate single models OR multi-model ensembles head-to-head or vs OrigHouse/Apex-v1!
+    if mode == "arena" {
+        let b_csv = arg_str(&args, "--beliefs", "models/belief_apex.bin");
+        let v_csv = arg_str(&args, "--values", "models/value_apex.bin");
+        let b_nets = load_ensemble_csv(b_csv);
+        let v_nets = load_ensemble_csv(v_csv);
+        let alpha = arg_f32(&args, "--alpha", 0.22) as f64;
+        let cont = arg_f32(&args, "--cont", 0.012) as f64;
+        let rn_exp = arg_f32(&args, "--rn", 0.55) as f64;
+        let heavy = has_flag(&args, "--heavy");
+
+        let mut cfg_a = if heavy {
+            SearchConfig::tournament_heavy()
+        } else {
+            SearchConfig::tournament()
+        };
+        cfg_a.neural_value_blend = alpha;
+        cfg_a.continue_edge = cont;
+        cfg_a.rn_exponent = rn_exp;
+        cfg_a.belief_ensemble_override = Some(b_nets);
+        cfg_a.value_ensemble_override = Some(v_nets);
+
+        let opp = arg_str(&args, "--opp", "orig");
+        let b2_csv = arg_str(&args, "--beliefs-b", "");
+        let v2_csv = arg_str(&args, "--values-b", "");
+        let t0 = Instant::now();
+        if !b2_csv.is_empty() || !v2_csv.is_empty() {
+            let mut cfg_b = if heavy {
+                SearchConfig::tournament_heavy()
+            } else {
+                SearchConfig::tournament()
+            };
+            cfg_b.belief_ensemble_override = Some(load_ensemble_csv(b2_csv));
+            cfg_b.value_ensemble_override = Some(load_ensemble_csv(v2_csv));
+            let (aw, bw, h, mean, se, ag, bg, au, bu) =
+                run_gatekeeper(&cfg_a, Some(&cfg_b), gate_matches, seed_arg);
+            log_line(&format!(
+                "[Arena H2H] ({}+{}) vs ({}+{}): {}-{} ({:.1}%) | {}h | {:+.2}±{:.2} pts/h (z={:+.2}) | Gin {}:{} | UC {}:{} [{:.1}s]",
+                b_csv, v_csv, b2_csv, v2_csv, aw, bw, 100.0 * aw as f64 / (aw + bw).max(1) as f64,
+                h, mean, se, mean / se.max(1e-9), ag, bg, au, bu, t0.elapsed().as_secs_f64()
+            ));
+        } else if opp == "v1" {
+            let v1 = SearchConfig::v1_baseline();
+            let (aw, bw, h, mean, se, ag, bg, au, bu) =
+                run_gatekeeper(&cfg_a, Some(&v1), gate_matches, seed_arg);
+            log_line(&format!(
+                "[Arena vs Apex-v1] ({}+{}) [a={:.2} c={:.3} rn={:.2}]: {}-{} ({:.1}%) | {}h | {:+.2}±{:.2} pts/h (z={:+.2}) | Gin {}:{} | UC {}:{} [{:.1}s]",
+                b_csv, v_csv, alpha, cont, rn_exp, aw, bw, 100.0 * aw as f64 / (aw + bw).max(1) as f64,
+                h, mean, se, mean / se.max(1e-9), ag, bg, au, bu, t0.elapsed().as_secs_f64()
+            ));
+        } else {
+            let (aw, bw, h, mean, se, ag, bg, au, bu) =
+                run_gatekeeper(&cfg_a, None, gate_matches, seed_arg);
+            log_line(&format!(
+                "[Arena vs OrigHouse] ({}+{}) [a={:.2} c={:.3} rn={:.2}]: {}-{} ({:.1}%) | {}h | {:+.2}±{:.2} pts/h (z={:+.2}) | Gin {}:{} | UC {}:{} [{:.1}s]",
+                b_csv, v_csv, alpha, cont, rn_exp, aw, bw, 100.0 * aw as f64 / (aw + bw).max(1) as f64,
+                h, mean, se, mean / se.max(1e-9), ag, bg, au, bu, t0.elapsed().as_secs_f64()
+            ));
+        }
+        return;
+    }
+
+    // Hyperparameter sweep mode for neural_value_blend, continue_edge, and rn_exponent!
+    if mode == "sweep" {
+        let b_csv = arg_str(&args, "--beliefs", "models/belief_apex.bin");
+        let v_csv = arg_str(&args, "--values", "models/value_apex.bin");
+        let b_nets = load_ensemble_csv(b_csv);
+        let v_nets = load_ensemble_csv(v_csv);
+        let grid: Vec<(f64, f64, f64)> = vec![
+            (0.18, 0.012, 0.55),
+            (0.22, 0.012, 0.55),
+            (0.30, 0.012, 0.55),
+            (0.38, 0.012, 0.55),
+            (0.22, 0.012, 0.75),
+            (0.30, 0.012, 0.75),
+            (0.22, 0.018, 0.55),
+            (0.30, 0.018, 0.70),
+        ];
+        for (a, c, rn) in grid {
+            let mut cfg = SearchConfig::tournament();
+            cfg.neural_value_blend = a;
+            cfg.continue_edge = c;
+            cfg.rn_exponent = rn;
+            cfg.belief_ensemble_override = Some(b_nets.clone());
+            cfg.value_ensemble_override = Some(v_nets.clone());
+            let t0 = Instant::now();
+            let (aw, bw, h, mean, se, ag, bg, au, bu) = run_gatekeeper(&cfg, None, gate_matches, seed_arg);
+            log_line(&format!(
+                "[Sweep a={:.2} c={:.3} rn={:.2}] vs OrigHouse: {}-{} ({:.1}%) | {}h | {:+.2}±{:.2} (z={:+.2}) | Gin {}:{} | UC {}:{} [{:.1}s]",
+                a, c, rn, aw, bw, 100.0 * aw as f64 / (aw + bw).max(1) as f64, h, mean, se, mean / se.max(1e-9), ag, bg, au, bu, t0.elapsed().as_secs_f64()
+            ));
+        }
+        return;
+    }
 
     // Export ReBeL self-play dataset for external GPU co-training (e.g. DarkSoul RTX 4080!)
     if mode == "export-rebel" {
@@ -958,7 +1163,6 @@ fn main() {
         let v_path = arg_str(&args, "--value", "models/value_apex.bin");
         let bnet = Path::new(b_path).exists().then(|| Arc::new(Mlp::load(b_path).unwrap()));
         let vnet = Path::new(v_path).exists().then(|| Arc::new(Mlp::load(v_path).unwrap()));
-        let seed_arg = arg_val(&args, "--seed", 77777) as u64;
         let t0 = Instant::now();
         let (b_s, v_s) = generate_rebel_selfplay_data(rebel_hands, seed_arg, bnet.as_ref(), vnet.as_ref());
         export_dataset_bin(&b_s, &v_s, out_d).expect("export rebel dataset");
@@ -974,7 +1178,6 @@ fn main() {
         let out_d = if export_dir.is_empty() { "data_export" } else { export_dir };
         let b_path = arg_str(&args, "--belief", "models/belief_apex.bin");
         let bnet = Path::new(b_path).exists().then(|| Arc::new(Mlp::load(b_path).unwrap()));
-        let seed_arg = arg_val(&args, "--seed", 12345) as u64;
         let t0 = Instant::now();
         let (b_s, v_s) = generate_bootstrap_data(boot_hands, seed_arg, bnet.as_ref());
         export_dataset_bin(&b_s, &v_s, out_d).expect("export boot dataset");
@@ -987,22 +1190,22 @@ fn main() {
 
     // Component ablation verifier: checks each Tier 3 pillar against Original House!
     if mode == "ablate" {
-        let bnet = Path::new("models/belief_apex.bin").exists().then(|| Arc::new(Mlp::load("models/belief_apex.bin").unwrap()));
-        let vnet = Path::new("models/value_apex.bin").exists().then(|| Arc::new(Mlp::load("models/value_apex.bin").unwrap()));
+        let bnet = Path::new(&belief_apex_path).exists().then(|| Arc::new(Mlp::load(&belief_apex_path).unwrap()));
+        let vnet = Path::new(&value_apex_path).exists().then(|| Arc::new(Mlp::load(&value_apex_path).unwrap()));
 
         let configs: Vec<(&str, SearchConfig)> = vec![
             ("Apex-v1 (baseline)", SearchConfig::v1_baseline()),
             ("+Endgame only", SearchConfig { use_endgame: true, ..SearchConfig::v1_baseline() }),
             ("+BeliefNet (Radon-Nikodym)", SearchConfig {
-                use_neural: true, use_endgame: true, neural_value_blend: 0.0,
+                use_neural: true, use_endgame: true, neural_value_blend: 0.0, rn_exponent: 0.55,
                 belief_net_override: bnet.clone(), value_net_override: None, ..SearchConfig::v1_baseline()
             }),
             ("+BeliefNet + ValueNet (alpha=0.22)", SearchConfig {
-                use_neural: true, use_endgame: true, neural_value_blend: 0.22,
+                use_neural: true, use_endgame: true, neural_value_blend: 0.22, rn_exponent: 0.55,
                 belief_net_override: bnet.clone(), value_net_override: vnet.clone(), ..SearchConfig::v1_baseline()
             }),
             ("Full Tier 3 (+Safe CFR+)", SearchConfig {
-                use_neural: true, use_endgame: true, use_cfr: true, neural_value_blend: 0.22,
+                use_neural: true, use_endgame: true, use_cfr: true, neural_value_blend: 0.22, rn_exponent: 0.55,
                 belief_net_override: bnet, value_net_override: vnet, ..SearchConfig::v1_baseline()
             }),
         ];
@@ -1019,8 +1222,8 @@ fn main() {
 
     // Gatekeeper-only mode for evaluating arbitrary saved models!
     if mode == "gatekeeper" {
-        let b_path = arg_str(&args, "--belief", "models/belief_apex.bin");
-        let v_path = arg_str(&args, "--value", "models/value_apex.bin");
+        let b_path = arg_str(&args, "--belief", &belief_apex_path);
+        let v_path = arg_str(&args, "--value", &value_apex_path);
         let bnet = Path::new(b_path).exists().then(|| Arc::new(Mlp::load(b_path).unwrap()));
         let vnet = Path::new(v_path).exists().then(|| Arc::new(Mlp::load(v_path).unwrap()));
         let mut tier3 = SearchConfig::tournament();
@@ -1028,7 +1231,7 @@ fn main() {
         tier3.value_net_override = vnet;
 
         let t0 = Instant::now();
-        let (aw, bw, h, mean, se, ag, bg, au, bu) = run_gatekeeper(&tier3, None, gate_matches, 2026001);
+        let (aw, bw, h, mean, se, ag, bg, au, bu) = run_gatekeeper(&tier3, None, gate_matches, seed_arg);
         log_line(&format!(
             "[Gatekeeper] Tier3 ({}+{}) vs Original House: {}-{} ({:.1}%) | {} hands | {:+.2}±{:.2} pts/h (z={:+.2}) | Gins {}:{} | UC {}:{} [{:.1}s]",
             b_path, v_path, aw, bw, 100.0 * aw as f64 / (aw + bw) as f64, h, mean, se, mean / se.max(1e-9), ag, bg, au, bu, t0.elapsed().as_secs_f64()
@@ -1036,7 +1239,7 @@ fn main() {
 
         let v1 = SearchConfig::v1_baseline();
         let t1 = Instant::now();
-        let (aw2, bw2, h2, mean2, se2, ag2, bg2, au2, bu2) = run_gatekeeper(&tier3, Some(&v1), gate_matches, 2026002);
+        let (aw2, bw2, h2, mean2, se2, ag2, bg2, au2, bu2) = run_gatekeeper(&tier3, Some(&v1), gate_matches, seed_arg + 1);
         log_line(&format!(
             "[Gatekeeper] Tier3 vs Apex-v1 (non-neural): {}-{} ({:.1}%) | {} hands | {:+.2}±{:.2} pts/h (z={:+.2}) | Gins {}:{} | UC {}:{} [{:.1}s]",
             aw2, bw2, 100.0 * aw2 as f64 / (aw2 + bw2) as f64, h2, mean2, se2, mean2 / se2.max(1e-9), ag2, bg2, au2, bu2, t1.elapsed().as_secs_f64()
@@ -1045,16 +1248,24 @@ fn main() {
     }
 
     // Step 1: Load existing or initialize Gen-0 networks!
-    let mut rng = Rng::from_seed(0x7133_2026_1207);
-    let mut champ_belief = if Path::new("models/belief_apex.bin").exists() && mode != "bootstrap" {
-        log_line("Loaded existing models/belief_apex.bin as starting champion.");
-        Mlp::load("models/belief_apex.bin").unwrap()
+    let mut rng = Rng::from_seed(0x7133_2026_1207 ^ (if wide { 0xCAFE_BABE } else { 0 }));
+    let mut champ_belief = if Path::new(&belief_apex_path).exists() && mode != "bootstrap" && mode != "full" {
+        log_line(&format!("Loaded existing {} as starting champion.", belief_apex_path));
+        Mlp::load(&belief_apex_path).unwrap()
+    } else if wide {
+        let m = new_belief_net_wide(&mut rng);
+        log_line(&format!("Initialized WIDE BeliefNet ({} params)", m.param_count()));
+        m
     } else {
         new_belief_net(&mut rng)
     };
-    let mut champ_value = if Path::new("models/value_apex.bin").exists() && mode != "bootstrap" {
-        log_line("Loaded existing models/value_apex.bin as starting champion.");
-        Mlp::load("models/value_apex.bin").unwrap()
+    let mut champ_value = if Path::new(&value_apex_path).exists() && mode != "bootstrap" && mode != "full" {
+        log_line(&format!("Loaded existing {} as starting champion.", value_apex_path));
+        Mlp::load(&value_apex_path).unwrap()
+    } else if wide {
+        let m = new_value_net_wide(&mut rng);
+        log_line(&format!("Initialized WIDE ValueNet ({} params)", m.param_count()));
+        m
     } else {
         new_value_net(&mut rng)
     };
@@ -1062,10 +1273,9 @@ fn main() {
     // Keep sliding replay buffer across generations!
     let mut replay_b: Vec<BeliefSample> = Vec::new();
     let mut replay_v: Vec<ValueSample> = Vec::new();
-    let max_replay = 1_400_000usize;
+    let max_replay = 1_600_000usize;
 
-    // Optional rebel-only mode: starts from already-trained models/belief_apex.bin & models/value_apex.bin
-    // and seeds the sliding replay buffer with a fast anchor batch before entering Gen 1..=rebel_gens!
+    // Optional rebel-only mode: starts from already-trained champion checkpoints
     if mode == "rebel" {
         let bn_arc = Arc::new(champ_belief.clone());
         let t0 = Instant::now();
@@ -1091,7 +1301,7 @@ fn main() {
     if mode == "full" || mode == "bootstrap" || mode == "export" {
         let t0 = Instant::now();
         log_line(&format!("\n--- GEN 0: Generating {} diverse bootstrap hands across all cores ---", boot_hands));
-        let (mut b0, mut v0) = generate_bootstrap_data(boot_hands, 100_001, None);
+        let (mut b0, mut v0) = generate_bootstrap_data(boot_hands, 100_001 ^ (if wide { 0x55AA } else { 0 }), None);
         log_line(&format!(
             "Generated {} belief samples & {} value samples in {:.1}s",
             b0.len(),
@@ -1110,31 +1320,31 @@ fn main() {
 
         // Train Gen-0 BeliefNet first so ValueNet can use neural beliefs on subsequent gens!
         let tb = Instant::now();
-        let (hbce, dbce, bce, dmae) = train_belief_net(&mut champ_belief, &b0, epochs, batch_size, 1.4e-3, 2001);
+        let (hbce, dbce, bce, dmae) = train_belief_net(&mut champ_belief, &b0, epochs, batch_size, 1.4e-3, drop_p, wd, 2001);
         log_line(&format!(
             "[Gen 0 BeliefNet] val hold_bce={:.4} danger_bce={:.4} dw_bin_ce={:.4} dw_mae={:.2} pts [{:.1}s]",
             hbce, dbce, bce, dmae, tb.elapsed().as_secs_f64()
         ));
-        champ_belief.save("models/belief_gen0.bin").unwrap();
-        champ_belief.save("models/belief_apex.bin").unwrap();
+        champ_belief.save(format!("models/belief_{}gen0.bin", prefix)).unwrap();
+        champ_belief.save(&belief_apex_path).unwrap();
 
         // Regenerate ValueNet bootstrap features WITH trained Gen-0 BeliefNet features!
         let t_vgen = Instant::now();
         let bn_arc = Arc::new(champ_belief.clone());
-        let (b0_extra, v0_neural) = generate_bootstrap_data(boot_hands / 2, 100_099, Some(&bn_arc));
+        let (b0_extra, v0_neural) = generate_bootstrap_data(boot_hands / 2, 100_099 ^ (if wide { 0x55AA } else { 0 }), Some(&bn_arc));
         log_line(&format!(
             "Generated {} neural-PBS value samples in {:.1}s",
             v0_neural.len(),
             t_vgen.elapsed().as_secs_f64()
         ));
         let tv = Instant::now();
-        let (brier, pmae, pce) = train_value_net(&mut champ_value, &v0_neural, epochs, batch_size, 1.2e-3, 3001);
+        let (brier, pmae, pce) = train_value_net(&mut champ_value, &v0_neural, epochs, batch_size, 1.2e-3, drop_p, wd, 3001);
         log_line(&format!(
             "[Gen 0 ValueNet]  val wp_brier={:.4} pts_mae={:.2} policy_ce={:.4} [{:.1}s]",
             brier, pmae, pce, tv.elapsed().as_secs_f64()
         ));
-        champ_value.save("models/value_gen0.bin").unwrap();
-        champ_value.save("models/value_apex.bin").unwrap();
+        champ_value.save(format!("models/value_{}gen0.bin", prefix)).unwrap();
+        champ_value.save(&value_apex_path).unwrap();
 
         // Seed sliding replay buffer with a portion of Gen-0 data
         b0.truncate(250_000);
@@ -1143,7 +1353,7 @@ fn main() {
         v0.truncate(100_000);
         replay_v.extend(v0_neural.into_iter().take(300_000));
 
-        // Benchmark Gen 0 vs Original House & vs Apex-v1!
+        // Benchmark Gen 0 vs Original House!
         let mut cfg_g0 = SearchConfig::tournament();
         cfg_g0.belief_net_override = Some(Arc::new(champ_belief.clone()));
         cfg_g0.value_net_override = Some(Arc::new(champ_value.clone()));
@@ -1172,7 +1382,7 @@ fn main() {
 
         let (mut new_b, mut new_v) = generate_rebel_selfplay_data(
             rebel_hands,
-            500_000 + (gen as u64) * 7919,
+            500_000 + (gen as u64) * 7919 + if wide { 1_000_000 } else { 0 },
             Some(&bn_arc),
             Some(&vn_arc),
         );
@@ -1196,18 +1406,20 @@ fn main() {
             replay_v.drain(0..drain);
         }
 
-        // Train candidate BeliefNet & ValueNet warm-started from champion
+        // Train candidate BeliefNet & ValueNet warm-started from champion (with early stopping + dropout!)
         let mut cand_belief = champ_belief.clone();
         let mut cand_value = champ_value.clone();
-        let gen_lr = 7.5e-4 * (0.85f32).powi((gen - 1) as i32);
+        let gen_lr = 6.5e-4 * (0.88f32).powi((gen - 1) as i32);
 
         let tb = Instant::now();
         let (hbce, dbce, bce, dmae) = train_belief_net(
             &mut cand_belief,
             &replay_b,
-            epochs.min(6),
+            epochs.min(8),
             batch_size,
             gen_lr,
+            drop_p,
+            wd,
             7000 + gen as u64 * 31,
         );
         log_line(&format!(
@@ -1219,9 +1431,11 @@ fn main() {
         let (brier, pmae, pce) = train_value_net(
             &mut cand_value,
             &replay_v,
-            epochs.min(6),
+            epochs.min(8),
             batch_size,
             gen_lr,
+            drop_p,
+            wd,
             9000 + gen as u64 * 37,
         );
         log_line(&format!(
@@ -1229,8 +1443,8 @@ fn main() {
             gen, brier, pmae, pce, tv.elapsed().as_secs_f64()
         ));
 
-        cand_belief.save(format!("models/belief_gen{}.bin", gen)).unwrap();
-        cand_value.save(format!("models/value_gen{}.bin", gen)).unwrap();
+        cand_belief.save(format!("models/belief_{}gen{}.bin", prefix, gen)).unwrap();
+        cand_value.save(format!("models/value_{}gen{}.bin", prefix, gen)).unwrap();
 
         // Automated Gatekeeper: Candidate vs Current Champion!
         let mut cfg_cand = SearchConfig::tournament();
@@ -1254,8 +1468,8 @@ fn main() {
             log_line(&format!("*** PROMOTED GEN {} TO NEW CHAMPION! ***", gen));
             champ_belief = cand_belief;
             champ_value = cand_value;
-            champ_belief.save("models/belief_apex.bin").unwrap();
-            champ_value.save("models/value_apex.bin").unwrap();
+            champ_belief.save(&belief_apex_path).unwrap();
+            champ_value.save(&value_apex_path).unwrap();
         } else {
             log_line(&format!("(Kept previous champion — Gen {} saved for inspection)", gen));
         }

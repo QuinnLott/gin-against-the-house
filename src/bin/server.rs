@@ -11,15 +11,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use std::sync::Arc;
 use gin_house::belief::MatchOpponentProfile;
-use gin_house::belief_net::{get_global_belief_net, load_global_belief_net};
+use gin_house::belief_net::{get_global_belief_ensemble, set_global_belief_ensemble};
 use gin_house::cards::{hand_to_mask, Rng};
 use gin_house::coach::{analyze_hand, DecisionRecord, HandReport};
 use gin_house::game::{Action, LogEntry, LogKind, Phase, PlayerView};
 use gin_house::json::Json;
 use gin_house::legacy_bot::original_house_move;
+use gin_house::nn::Mlp;
 use gin_house::search::{search_best_move, SearchConfig};
-use gin_house::value_net::{get_global_value_net, load_global_value_net};
+use gin_house::value_net::{get_global_value_ensemble, set_global_value_ensemble};
 
 static REQ_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -394,10 +396,18 @@ fn handle_client(mut stream: TcpStream, public_dir: &Path) {
     match (method, raw_path) {
         ("GET", "/api/health") => {
             let cores = thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
-            let has_belief = get_global_belief_net().is_some();
-            let has_value = get_global_value_net().is_some();
+            let b_nets = get_global_belief_ensemble();
+            let v_nets = get_global_value_ensemble();
+            let has_belief = !b_nets.is_empty();
+            let has_value = !v_nets.is_empty();
+            let b_params: usize = b_nets.iter().map(|m| m.param_count()).sum();
+            let v_params: usize = v_nets.iter().map(|m| m.param_count()).sum();
             let engine_name = if has_belief && has_value {
-                "Apex Tier-3 ReBeL + CFR+"
+                if b_nets.len() > 1 || v_nets.len() > 1 {
+                    "Apex Tier-3 ReBeL + CFR+ Cross-Machine Ensemble"
+                } else {
+                    "Apex Tier-3 ReBeL + CFR+"
+                }
             } else {
                 "Apex House Grandmaster"
             };
@@ -406,8 +416,11 @@ fn handle_client(mut stream: TcpStream, public_dir: &Path) {
                 ("engine", Json::Str(engine_name.to_string())),
                 ("neuralBelief", Json::Bool(has_belief)),
                 ("neuralValue", Json::Bool(has_value)),
+                ("beliefModels", Json::Num(b_nets.len() as f64)),
+                ("valueModels", Json::Num(v_nets.len() as f64)),
+                ("totalParams", Json::Num((b_params + v_params) as f64)),
                 ("cores", Json::Num(cores as f64)),
-                ("version", Json::Str("3.0.0".to_string())),
+                ("version", Json::Str("3.1.0".to_string())),
             ])
             .stringify();
             send_response(&mut stream, "200 OK", "application/json", resp.as_bytes(), "no-cache");
@@ -477,6 +490,37 @@ fn find_public_dir() -> PathBuf {
     PathBuf::from("public")
 }
 
+fn find_models_dir() -> PathBuf {
+    if Path::new("models/belief_apex.bin").exists() {
+        return PathBuf::from("models");
+    }
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for ancestor in [dir, dir.parent().unwrap_or(dir), dir.parent().and_then(|p| p.parent()).unwrap_or(dir)] {
+                let cand = ancestor.join("models");
+                if cand.join("belief_apex.bin").exists() {
+                    return cand;
+                }
+            }
+        }
+    }
+    PathBuf::from("models")
+}
+
+fn load_model_ensemble(models_dir: &Path, names: &[&str]) -> Vec<Arc<Mlp>> {
+    let mut nets = Vec::new();
+    for name in names {
+        let p = models_dir.join(name);
+        if p.exists() {
+            match Mlp::load(&p) {
+                Ok(m) => nets.push(Arc::new(m)),
+                Err(e) => eprintln!("Warning: failed to load {}: {}", p.display(), e),
+            }
+        }
+    }
+    nets
+}
+
 fn main() {
     let mut port: u16 = env::var("PORT")
         .ok()
@@ -491,20 +535,29 @@ fn main() {
         }
     }
 
-    // Auto-load Tier 3 trained Neural BeliefNet & ApexValueNet if present in models/
-    let belief_status = if Path::new("models/belief_apex.bin").exists() {
-        match load_global_belief_net("models/belief_apex.bin") {
-            Ok(n) => format!("LOADED ({} params)", n.param_count()),
-            Err(e) => format!("failed ({})", e),
-        }
+    // Auto-load Tier 3 trained Neural BeliefNet & ApexValueNet (plus optional cross-machine ensemble members!)
+    let models_dir = find_models_dir();
+    let belief_nets = load_model_ensemble(
+        &models_dir,
+        &["belief_apex.bin", "belief_ensemble_2.bin", "belief_ensemble_3.bin"],
+    );
+    let value_nets = load_model_ensemble(
+        &models_dir,
+        &["value_apex.bin", "value_ensemble_2.bin", "value_ensemble_3.bin"],
+    );
+    let belief_status = if !belief_nets.is_empty() {
+        let params: usize = belief_nets.iter().map(|m| m.param_count()).sum();
+        let cnt = belief_nets.len();
+        set_global_belief_ensemble(belief_nets);
+        format!("LOADED ({} model{}, {} params)", cnt, if cnt > 1 { "s" } else { "" }, params)
     } else {
         "analytical fallback (no models/belief_apex.bin)".to_string()
     };
-    let value_status = if Path::new("models/value_apex.bin").exists() {
-        match load_global_value_net("models/value_apex.bin") {
-            Ok(n) => format!("LOADED ({} params)", n.param_count()),
-            Err(e) => format!("failed ({})", e),
-        }
+    let value_status = if !value_nets.is_empty() {
+        let params: usize = value_nets.iter().map(|m| m.param_count()).sum();
+        let cnt = value_nets.len();
+        set_global_value_ensemble(value_nets);
+        format!("LOADED ({} model{}, {} params)", cnt, if cnt > 1 { "s" } else { "" }, params)
     } else {
         "rollout-only fallback (no models/value_apex.bin)".to_string()
     };
