@@ -1,8 +1,13 @@
 pub mod belief;
+pub mod belief_net;
 pub mod cards;
+pub mod cfr;
 pub mod coach;
+pub mod endgame;
 pub mod eval;
 pub mod game;
 pub mod json;
 pub mod legacy_bot;
+pub mod nn;
 pub mod search;
+pub mod value_net;

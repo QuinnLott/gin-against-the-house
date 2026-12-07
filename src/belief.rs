@@ -1,8 +1,10 @@
 //! Bayesian Opponent Belief State, Card-Level Probability Matrix,
 //! Card Danger Estimation, and Calibrated Importance-Weighted Posterior World Sampler.
 
+use crate::belief_net::{dw_to_bin, get_global_belief_net, predict_belief, NeuralBeliefPred};
 use crate::cards::{card_pts, deadwood_mask, melds3_mask, Rng};
 use crate::game::{LogKind, PlayerView};
+use crate::nn::Mlp;
 
 /// Opponent behavioral archetypes modeled in the Bayesian belief mixture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,12 +128,21 @@ impl MatchOpponentProfile {
         let mut w = [0.46, 0.18, 0.22, 0.14];
         if self.total_opp_knocks >= 2 {
             let avg_k = self.sum_opp_knock_dw as f64 / self.total_opp_knocks as f64;
-            if avg_k >= 7.5 {
-                w[1] += 0.26; // Aggressive knocker!
-                w[2] *= 0.45;
+            let conf = ((self.total_opp_knocks as f64) / 6.0).min(1.0);
+            if avg_k >= 7.2 {
+                w[1] += 0.34 * conf; // Aggressive knocker -> exploit with undercut traps!
+                w[2] *= 1.0 - 0.55 * conf;
             } else if avg_k <= 3.5 {
-                w[2] += 0.26; // Patient / Gin hunter!
-                w[1] *= 0.40;
+                w[2] += 0.34 * conf; // Patient Gin hunter -> exploit with early knocks!
+                w[1] *= 1.0 - 0.60 * conf;
+            }
+        }
+        if self.hands_observed >= 3 && self.total_opp_turns >= 12 {
+            let take_rate = self.total_opp_takes as f64 / self.total_opp_turns as f64;
+            if take_rate >= 0.28 {
+                w[1] += 0.10;
+            } else if take_rate <= 0.10 {
+                w[3] += 0.12;
             }
         }
         let s: f64 = w.iter().sum();
@@ -139,6 +150,21 @@ impl MatchOpponentProfile {
             *x /= s;
         }
         w
+    }
+
+    /// Confidence in [0.0, 0.85] that this opponent has stable exploitable tendencies
+    /// (0.0 -> pure Nash defense in CFR+; high -> best-response exploitation!).
+    pub fn exploit_trust(&self) -> f64 {
+        if self.hands_observed < 2 {
+            return 0.0;
+        }
+        let sample_conf = ((self.hands_observed as f64 - 1.0) / 8.0).min(1.0);
+        let mut skew = 0.0f64;
+        if self.total_opp_knocks >= 2 {
+            let avg_k = self.sum_opp_knock_dw as f64 / self.total_opp_knocks as f64;
+            skew = ((avg_k - 5.5).abs() / 3.5).min(1.0);
+        }
+        (0.15 + 0.70 * sample_conf * (0.35 + 0.65 * skew)).clamp(0.0, 0.85)
     }
 }
 
@@ -169,12 +195,14 @@ pub struct PublicInfo {
     pub stage: usize,
     pub my_score: i32,
     pub opp_score: i32,
-    /// Analytical per-card probability that opponent currently holds card `c`.
+    /// Analytical (or neural-fused) per-card probability that opponent currently holds card `c`.
     pub hold_prob: [f64; 52],
-    /// Analytical per-card danger score in [0.0, 1.0] that discarding `c` helps opponent.
+    /// Analytical (or neural-fused) per-card danger score in [0.0, 1.0] that discarding `c` helps opponent.
     pub card_danger: [f64; 52],
     /// Archetype mixture weights.
     pub archetype_weights: [f64; 4],
+    /// Optional Sequence-Aware Neural `BeliefNet` prediction for this exact state.
+    pub neural: Option<NeuralBeliefPred>,
 }
 
 /// Returns up to 12 partner pairs [a, b] that form a 3-card meld with `p` where both a and b satisfy `ok_mask`.
@@ -232,6 +260,15 @@ pub fn partner_pairs(p: u8, ok_mask: u64, out: &mut [[u8; 2]; 12]) -> usize {
 
 impl PublicInfo {
     pub fn derive(v: &PlayerView, profile: &MatchOpponentProfile) -> Self {
+        let global = get_global_belief_net();
+        Self::derive_with_net(v, profile, global.as_deref())
+    }
+
+    pub fn derive_analytical_only(v: &PlayerView, profile: &MatchOpponentProfile) -> Self {
+        Self::derive_with_net(v, profile, None)
+    }
+
+    pub fn derive_with_net(v: &PlayerView, profile: &MatchOpponentProfile, belief_net: Option<&Mlp>) -> Self {
         let opp = 1 - v.me;
         let mut known_opp_mask = 0u64;
         let mut opp_discs: Vec<TimedCard> = Vec::with_capacity(20);
@@ -332,8 +369,24 @@ impl PublicInfo {
             hold_prob: [0.0; 52],
             card_danger: [0.0; 52],
             archetype_weights,
+            neural: None,
         };
         info.compute_analytical_beliefs();
+        if let Some(net) = belief_net {
+            let pred = predict_belief(net, v, &info, profile);
+            // Fuse Neural BeliefNet with analytical hard-constraint beliefs!
+            for c in 0..52 {
+                if (info.known_opp_mask & (1u64 << c)) != 0 {
+                    info.hold_prob[c] = 1.0;
+                } else if (info.free_mask & (1u64 << c)) != 0 {
+                    info.hold_prob[c] = (0.72 * pred.hold_prob[c] + 0.28 * info.hold_prob[c]).clamp(0.004, 0.98);
+                } else {
+                    info.hold_prob[c] = 0.0;
+                }
+                info.card_danger[c] = (0.78 * pred.card_danger[c] + 0.22 * info.card_danger[c]).clamp(0.0, 1.0);
+            }
+            info.neural = Some(pred);
+        }
         info
     }
 
@@ -559,6 +612,28 @@ fn importance_weight(info: &PublicInfo, h_mask: u64, arch: OppArchetype) -> (f64
     // 5. Early low-card discard signal (discarding 2+ low cards early indicates low deadwood!)
     if info.opp_low_discs >= 2 && dw > 32 {
         w *= 0.60;
+    }
+
+    // 6. Neural BeliefNet deadwood-distribution + per-card likelihood alignment!
+    // Sharply aligns the posterior deadwood distribution & card probabilities with the trained BeliefNet!
+    if let Some(ref nb) = info.neural {
+        let bin = dw_to_bin(dw);
+        // Smooth geometric blend toward neural bin probability (prevents weight collapse!)
+        let p_bin = nb.dw_dist[bin].clamp(0.008, 0.85);
+        // Scale relative to uniform 1/12 with mild exponent 0.55
+        w *= (p_bin * 12.0).powf(0.55).clamp(0.20, 3.2);
+
+        // Mild per-card neural log-likelihood ratio over non-locked cards in h_mask!
+        let mut hm = h_mask & !info.known_opp_mask;
+        let base_p = (10.0 - info.known_opp.len() as f64) / (info.unseen.len().max(1) as f64);
+        let mut ll_sum = 0.0f64;
+        while hm != 0 {
+            let c = hm.trailing_zeros() as usize;
+            hm &= hm - 1;
+            let pc = nb.hold_prob[c].clamp(0.02, 0.95);
+            ll_sum += (pc / base_p.max(0.02)).ln();
+        }
+        w *= (0.28 * ll_sum).clamp(-1.6, 1.6).exp();
     }
 
     (w.max(1e-4), dw)

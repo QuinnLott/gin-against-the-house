@@ -20,6 +20,10 @@ path = "src/bin/benchmark.rs"
 name = "gin-tune"
 path = "src/bin/tune.rs"
 
+[[bin]]
+name = "gin-train-tier3"
+path = "src/bin/train_tier3.rs"
+
 [profile.release]
 opt-level = 3
 lto = "thin"

@@ -1,15 +1,29 @@
-//! Multi-threaded 18-core Bayesian PIMC + Joint 2-Ply (Take -> Optimal Disc/Knock)
-//! + Exact Knock Showdown + Sequential Halving Apex Gin Rummy Solver.
+//! Tier 3 Multi-Threaded ReBeL / CFR+ Gin Rummy Solver.
+//! Combines:
+//!   1. Sequence-Aware Neural `BeliefNet` Posterior + Calibrated Importance Sampling
+//!   2. Joint 2-Ply `(Take -> Optimal Discard/Knock)` Root Expansion
+//!   3. Exact Deterministic Knock Showdowns (`defend_best_mask`)
+//!   4. Exact Late-Game / Wall Endgame Solver (`stock <= 6`)
+//!   5. Public-Belief `ApexValueNet` + Second-Order Theory-of-Mind Blending
+//!   6. Regularized CFR+ Equilibrium Refinement + Online Exploitative Adaptation
 
+use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
 
 use crate::belief::{sample_world, MatchOpponentProfile, OppArchetype, PublicInfo, World};
+use crate::belief_net::get_global_belief_net;
 use crate::cards::{analyze_mask, deadwood_mask, Rng};
+use crate::cfr::{solve_subgame_cfr, NUM_REGIMES};
+use crate::endgame::eval_endgame_world;
 use crate::eval::{apex_rollout_action, apex_rollout_action_with_belief, ApexWeights, MatchEquity};
-use crate::game::{settle_knock_fast, Action, FastState, Phase, PlayerView, ResultKind};
+use crate::game::{settle_knock_fast, Action, FastState, LogKind, Phase, PlayerView, ResultKind};
+use crate::nn::Mlp;
+use crate::value_net::{
+    extract_value_features, get_global_value_net, predict_value, SecondOrderInfo, VALUE_IN,
+};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct SearchConfig {
     pub stage1_worlds: usize,
     pub stage2_worlds: usize,
@@ -20,14 +34,20 @@ pub struct SearchConfig {
     pub eval_all_candidates: bool,
     pub threads: usize,
     pub match_equity: bool,
-    /// Continuation skill-edge correction (in match-win-prob units) when continuing vs a non-Gin knock,
-    /// compensating for Terminal-vs-Rollout asymmetry (our actual future Search turns outperform fast rollouts!).
     pub continue_edge: f64,
+    pub use_neural: bool,
+    pub use_cfr: bool,
+    pub use_endgame: bool,
+    /// Blend weight on `ApexValueNet` Public-Belief evaluation for non-knock plans (`0.0..0.5`).
+    pub neural_value_blend: f64,
+    /// Optional explicit model overrides (used when pitting Gen k+1 vs Gen k in the same process!).
+    pub belief_net_override: Option<Arc<Mlp>>,
+    pub value_net_override: Option<Arc<Mlp>>,
     pub weights: ApexWeights,
 }
 
 impl SearchConfig {
-    /// Full-strength localhost Grandmaster config (~120–320ms on 18 cores, up to 54,000 posterior worlds!).
+    /// Full-strength localhost Tier 3 Grandmaster config (~120–320ms on 18 cores, up to 54,000 worlds!).
     pub fn grandmaster() -> Self {
         Self {
             stage1_worlds: 3600,
@@ -40,11 +60,17 @@ impl SearchConfig {
             threads: 0,
             match_equity: true,
             continue_edge: 0.012,
+            use_neural: true,
+            use_cfr: true,
+            use_endgame: true,
+            neural_value_blend: 0.25,
+            belief_net_override: None,
+            value_net_override: None,
             weights: ApexWeights::default(),
         }
     }
 
-    /// Coach analysis config: evaluates every legal move accurately on 1 thread
+    /// Coach analysis config: evaluates EVERY legal move accurately on 1 thread
     /// (Coach parallelizes across all turns of the hand concurrently!).
     pub fn coach_single_turn() -> Self {
         Self {
@@ -58,6 +84,12 @@ impl SearchConfig {
             threads: 1,
             match_equity: true,
             continue_edge: 0.010,
+            use_neural: true,
+            use_cfr: false, // Coach uses deterministic exact expected values!
+            use_endgame: true,
+            neural_value_blend: 0.22,
+            belief_net_override: None,
+            value_net_override: None,
             weights: ApexWeights::default(),
         }
     }
@@ -75,6 +107,35 @@ impl SearchConfig {
             threads: 1,
             match_equity: true,
             continue_edge: 0.012,
+            use_neural: true,
+            use_cfr: true,
+            use_endgame: true,
+            neural_value_blend: 0.25,
+            belief_net_override: None,
+            value_net_override: None,
+            weights: ApexWeights::default(),
+        }
+    }
+
+    /// Self-play data generation config (blazing fast for generating hundreds of thousands of ReBeL targets!).
+    pub fn self_play_gen() -> Self {
+        Self {
+            stage1_worlds: 120,
+            stage2_worlds: 360,
+            extra_batch_worlds: 0,
+            max_extra_batches: 0,
+            keep_top: 4,
+            clear_z: 99.0,
+            eval_all_candidates: false,
+            threads: 1,
+            match_equity: true,
+            continue_edge: 0.012,
+            use_neural: true,
+            use_cfr: true,
+            use_endgame: true,
+            neural_value_blend: 0.25,
+            belief_net_override: None,
+            value_net_override: None,
             weights: ApexWeights::default(),
         }
     }
@@ -92,7 +153,24 @@ impl SearchConfig {
             threads: 1,
             match_equity: true,
             continue_edge: 0.012,
+            use_neural: true,
+            use_cfr: true,
+            use_endgame: true,
+            neural_value_blend: 0.25,
+            belief_net_override: None,
+            value_net_override: None,
             weights: ApexWeights::default(),
+        }
+    }
+
+    /// Pure v1 Apex (non-neural, non-CFR) baseline for apples-to-apples Tier 3 vs Tier 1 A/B comparison!
+    pub fn v1_baseline() -> Self {
+        Self {
+            use_neural: false,
+            use_cfr: false,
+            use_endgame: false,
+            neural_value_blend: 0.0,
+            ..Self::tournament()
         }
     }
 }
@@ -105,6 +183,7 @@ pub struct CandidateEval {
     pub se_win_prob: f64,
     pub undercut_prob: Option<f64>,
     pub gin_prob: f64,
+    pub cfr_prob: f64,
     pub worlds: usize,
 }
 
@@ -116,9 +195,12 @@ pub struct SearchResult {
     pub elapsed_ms: u64,
     pub opp_est_dw: f64,
     pub opp_knock_threat: f64,
+    pub cfr_value: f64,
+    pub cfr_entropy: f64,
+    pub neural_active: bool,
+    pub endgame_active: bool,
 }
 
-/// Internal candidate: either a 1-ply action or a joint 2-ply (Take -> Disc/Knock) branch!
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Plan {
     root_action: Action,
@@ -127,8 +209,42 @@ struct Plan {
 
 struct PlanPrepared {
     plan: Plan,
-    /// Pre-analyzed knocker hand for exact deterministic showdown when root or followup knocks!
     knock_info: Option<(u8, Vec<crate::cards::Meld>)>,
+    /// Optional neural Public-Belief evaluation of the resulting 10-card state (for non-knock plans!)
+    neural_pbs_wp: Option<f64>,
+    neural_pbs_pts: Option<f64>,
+}
+
+/// Extracts our own Second-Order Belief exposure from the public log (`my_known_taken`, `my_recent_discs`).
+pub fn extract_my_second_order(v: &PlayerView) -> SecondOrderInfo {
+    let mut my_known_taken_mask = 0u64;
+    let mut my_recent_disc_mask = 0u64;
+    let mut my_takes_count = 0usize;
+    let n = v.log.len();
+    for (idx, e) in v.log.iter().enumerate() {
+        if e.p != v.me {
+            continue;
+        }
+        match e.kind {
+            LogKind::Take(c) => {
+                my_known_taken_mask |= 1u64 << c;
+                my_takes_count += 1;
+            }
+            LogKind::Disc { c, .. } => {
+                my_known_taken_mask &= !(1u64 << c);
+                if n.saturating_sub(idx) <= 8 {
+                    my_recent_disc_mask |= 1u64 << c;
+                }
+            }
+            _ => {}
+        }
+    }
+    SecondOrderInfo {
+        my_known_taken_mask,
+        my_recent_disc_mask,
+        my_takes_count,
+        just_discarded: None,
+    }
 }
 
 fn build_plans(v: &PlayerView) -> Vec<Plan> {
@@ -148,7 +264,6 @@ fn build_plans(v: &PlayerView) -> Vec<Plan> {
                 root_action: alt,
                 followup: None,
             });
-            // Joint 2-ply expansion of `Take`: we already know `top` deterministically!
             let top = v.top_pile();
             let h11 = v.hand_mask | (1u64 << top);
             let mut min_dw = 255u8;
@@ -173,7 +288,6 @@ fn build_plans(v: &PlayerView) -> Vec<Plan> {
                             followup: Some(Action::Disc { c, knock: true }),
                         });
                     }
-                    // Keep all reasonable discards after Take (within +14 dw of minimum)
                     if dw <= min_dw + 14 {
                         plans.push(Plan {
                             root_action: Action::Take,
@@ -215,7 +329,19 @@ fn build_plans(v: &PlayerView) -> Vec<Plan> {
     }
 }
 
-fn prepare_plans(v: &PlayerView, plans: &[Plan]) -> Vec<PlanPrepared> {
+fn prepare_plans(
+    v: &PlayerView,
+    info: &PublicInfo,
+    profile: &MatchOpponentProfile,
+    plans: &[Plan],
+    value_net: Option<&Mlp>,
+) -> Vec<PlanPrepared> {
+    let base_s2 = extract_my_second_order(v);
+    let mut pile_mask = 0u64;
+    for &c in &v.pile {
+        pile_mask |= 1u64 << c;
+    }
+
     plans
         .iter()
         .map(|&plan| {
@@ -231,7 +357,64 @@ fn prepare_plans(v: &PlayerView, plans: &[Plan]) -> Vec<PlanPrepared> {
                 }
                 _ => None,
             };
-            PlanPrepared { plan, knock_info }
+
+            // Evaluate ReBeL Public-Belief neural value for non-knock 10-card resulting hands!
+            let (neural_pbs_wp, neural_pbs_pts) = if knock_info.is_none() && v.stock_count > 6 {
+                if let Some(vnet) = value_net {
+                    let next_info = match (plan.root_action, plan.followup) {
+                        (Action::Disc { c, knock: false }, None) => {
+                            let h10 = v.hand_mask ^ (1u64 << c);
+                            let mut s2 = base_s2;
+                            s2.my_known_taken_mask &= !(1u64 << c);
+                            s2.just_discarded = Some(c);
+                            Some((h10, pile_mask | (1u64 << c), s2))
+                        }
+                        (Action::Take, Some(Action::Disc { c, knock: false })) => {
+                            let top = v.top_pile();
+                            let h10 = (v.hand_mask | (1u64 << top)) ^ (1u64 << c);
+                            let mut s2 = base_s2;
+                            s2.my_known_taken_mask |= 1u64 << top;
+                            s2.my_known_taken_mask &= !(1u64 << c);
+                            s2.my_takes_count += 1;
+                            s2.just_discarded = Some(c);
+                            Some((h10, (pile_mask & !(1u64 << top)) | (1u64 << c), s2))
+                        }
+                        _ => None,
+                    };
+                    if let Some((h10, pm, s2)) = next_info {
+                        let mut feats = [0.0f32; VALUE_IN];
+                        extract_value_features(
+                            h10,
+                            pm,
+                            info.stage,
+                            v.stock_count,
+                            v.score[0],
+                            v.score[1],
+                            v.dealer == v.me,
+                            info,
+                            info.neural.as_ref(),
+                            &s2,
+                            profile,
+                            &mut feats,
+                        );
+                        let pred = predict_value(vnet, &feats);
+                        (Some(pred.win_prob), Some(pred.expected_pts))
+                    } else {
+                        (None, None)
+                    }
+                } else {
+                    (None, None)
+                }
+            } else {
+                (None, None)
+            };
+
+            PlanPrepared {
+                plan,
+                knock_info,
+                neural_pbs_wp,
+                neural_pbs_pts,
+            }
         })
         .collect()
 }
@@ -245,6 +428,19 @@ fn eval_plan_on_world(
     cfg: &SearchConfig,
     eq: &MatchEquity,
 ) -> (f64, f64, bool, bool) {
+    // Dispatch late-game positions (`stock <= 6`) to our Exact Wall Endgame Solver!
+    if cfg.use_endgame && v.stock_count <= 6 {
+        return eval_endgame_world(
+            v,
+            cand.plan.root_action,
+            cand.plan.followup,
+            cand.knock_info.as_ref(),
+            world,
+            &cfg.weights,
+            eq,
+        );
+    }
+
     // Exact deterministic showdown for ANY immediate knock or (Take -> Knock)!
     if let Some((k_dw, ref k_melds)) = cand.knock_info {
         let signed_pts = settle_knock_fast(k_dw, k_melds, world.opp_mask);
@@ -266,7 +462,6 @@ fn eval_plan_on_world(
     while st.phase != Phase::Over && guard < 200 {
         guard += 1;
         let a = if st.turn == me {
-            // Inject exact Bayesian root card-danger into our first 4 rollout plies!
             let rd = if guard <= 6 { Some(&info.card_danger) } else { None };
             apex_rollout_action_with_belief(&st, v.score[0], v.score[1], OppArchetype::BalancedExpert, w, rd)
         } else {
@@ -290,16 +485,26 @@ fn eval_plan_on_world(
         -res.points
     };
     let mut wp = eq.outcome_equity(v.score[0], v.score[1], v.dealer, me, &res);
-    // Terminal-vs-Rollout continuation skill-edge adjustment:
-    // Because our real future Search turns outperform the fast rollout policy on remaining turns,
-    // continuing a hand carries a small real equity edge proportional to remaining stock!
+
+    // Terminal-vs-Rollout continuation skill-edge adjustment
     if cfg.continue_edge > 0.0 && v.stock_count >= 5 {
         let rem_frac = ((v.stock_count as f64) / 26.0).clamp(0.15, 1.0);
         wp = (wp + cfg.continue_edge * rem_frac).min(1.0);
     }
+
+    // ReBeL Public-Belief Neural Value Fusion (incorporates second-order belief & millions of self-play hands!)
+    let mut pts_out = signed_pts as f64;
+    if cfg.use_neural && cfg.neural_value_blend > 0.0 {
+        if let (Some(nwp), Some(npts)) = (cand.neural_pbs_wp, cand.neural_pbs_pts) {
+            let alpha = cfg.neural_value_blend.clamp(0.0, 0.55);
+            wp = (1.0 - alpha) * wp + alpha * nwp;
+            pts_out = (1.0 - alpha) * pts_out + alpha * npts;
+        }
+    }
+
     let is_gin = res.kind == ResultKind::Gin && res.winner == me;
     let is_undercut = res.kind == ResultKind::Undercut && res.knocker == me;
-    (wp, signed_pts as f64, is_undercut, is_gin)
+    (wp, pts_out, is_undercut, is_gin)
 }
 
 #[derive(Clone)]
@@ -315,6 +520,9 @@ struct BatchAccum {
     diff_s1: Vec<f64>,
     diff_s2: Vec<f64>,
     sum_wp2: Vec<f64>,
+    /// Per-archetype payoff matrix sums for Tier 3 Regularized CFR+!
+    regime_w: [f64; NUM_REGIMES],
+    regime_wp: Vec<[f64; NUM_REGIMES]>,
 }
 
 impl BatchAccum {
@@ -331,6 +539,8 @@ impl BatchAccum {
             diff_s1: vec![0.0; m],
             diff_s2: vec![0.0; m],
             sum_wp2: vec![0.0; m],
+            regime_w: [0.0; NUM_REGIMES],
+            regime_wp: vec![[0.0; NUM_REGIMES]; m],
         }
     }
 
@@ -339,6 +549,9 @@ impl BatchAccum {
         self.sum_w += other.sum_w;
         self.sum_opp_dw += other.sum_opp_dw;
         self.sum_opp_knock += other.sum_opp_knock;
+        for r in 0..NUM_REGIMES {
+            self.regime_w[r] += other.regime_w[r];
+        }
         for i in 0..self.sum_wp.len() {
             self.sum_wp[i] += other.sum_wp[i];
             self.sum_pts[i] += other.sum_pts[i];
@@ -347,6 +560,9 @@ impl BatchAccum {
             self.diff_s1[i] += other.diff_s1[i];
             self.diff_s2[i] += other.diff_s2[i];
             self.sum_wp2[i] += other.sum_wp2[i];
+            for r in 0..NUM_REGIMES {
+                self.regime_wp[i][r] += other.regime_wp[i][r];
+            }
         }
     }
 }
@@ -354,7 +570,6 @@ impl BatchAccum {
 #[inline]
 fn plan_objective(wp: f64, pts: f64, match_equity: bool) -> f64 {
     if match_equity {
-        // Primary: exact Match Win Probability; tiny tie-breaker on expected points when saturated!
         wp + 1e-4 * pts
     } else {
         pts
@@ -385,15 +600,20 @@ fn eval_batch(
         for w_idx in 0..count {
             let mut world = sample_world(info, &mut rng);
 
-            // Top-of-stock cyclic stratification in Draw/First phases slashes stock variance!
-            if matches!(v.phase, Phase::Draw | Phase::First) && world.stock_len > 1 && unseen_n > 0 {
+            // Top-of-stock cyclic stratification in Draw/First/Endgame phases!
+            if (matches!(v.phase, Phase::Draw | Phase::First) || v.stock_count <= 6)
+                && world.stock_len > 1
+                && unseen_n > 0
+            {
                 let target_idx = w_idx % (world.stock_len as usize);
                 world.stock.swap(0, target_idx);
             }
 
             let ww = world.weight;
+            let reg = world.archetype as usize;
             acc.n_worlds += 1;
             acc.sum_w += ww;
+            acc.regime_w[reg] += ww;
             acc.sum_opp_dw += ww * (world.opp_dw as f64);
             if world.opp_dw <= 10 {
                 acc.sum_opp_knock += ww;
@@ -404,12 +624,9 @@ fn eval_batch(
             acc.sum_wp[0] += ww * wp0;
             acc.sum_pts[0] += ww * pts0;
             acc.sum_wp2[0] += (ww * wp0) * (ww * wp0);
-            if uc0 {
-                acc.sum_uc[0] += ww;
-            }
-            if gin0 {
-                acc.sum_gin[0] += ww;
-            }
+            acc.regime_wp[0][reg] += ww * wp0;
+            if uc0 { acc.sum_uc[0] += ww; }
+            if gin0 { acc.sum_gin[0] += ww; }
 
             for i in 1..m {
                 let (wp, pts, uc, gin) = eval_plan_on_world(v, info, &cands[i], &world, cfg, eq);
@@ -418,12 +635,9 @@ fn eval_batch(
                 acc.sum_wp[i] += ww * wp;
                 acc.sum_pts[i] += ww * pts;
                 acc.sum_wp2[i] += (ww * wp) * (ww * wp);
-                if uc {
-                    acc.sum_uc[i] += ww;
-                }
-                if gin {
-                    acc.sum_gin[i] += ww;
-                }
+                acc.regime_wp[i][reg] += ww * wp;
+                if uc { acc.sum_uc[i] += ww; }
+                if gin { acc.sum_gin[i] += ww; }
                 acc.diff_s1[i] += d;
                 acc.diff_s2[i] += d * d;
             }
@@ -455,7 +669,7 @@ fn eval_batch(
     total
 }
 
-/// Main entry point: runs the full multi-threaded Joint 2-Ply Bayesian Apex Solver on `v`.
+/// Main entry point: runs the full Tier 3 Multi-Threaded Neural ReBeL + CFR+ + Endgame Solver!
 pub fn search_best_move(
     v: &PlayerView,
     profile: &MatchOpponentProfile,
@@ -464,6 +678,20 @@ pub fn search_best_move(
 ) -> SearchResult {
     let t0 = Instant::now();
     let all_plans = build_plans(v);
+    let endgame_active = cfg.use_endgame && v.stock_count <= 6;
+
+    let belief_arc = if cfg.use_neural {
+        cfg.belief_net_override.clone().or_else(get_global_belief_net)
+    } else {
+        None
+    };
+    let value_arc = if cfg.use_neural {
+        cfg.value_net_override.clone().or_else(get_global_value_net)
+    } else {
+        None
+    };
+    let neural_active = belief_arc.is_some() || value_arc.is_some();
+
     if all_plans.is_empty() {
         return SearchResult {
             best_action: Action::Pass,
@@ -472,82 +700,77 @@ pub fn search_best_move(
             elapsed_ms: 0,
             opp_est_dw: 0.0,
             opp_knock_threat: 0.0,
+            cfr_value: 0.5,
+            cfr_entropy: 0.0,
+            neural_active,
+            endgame_active,
         };
     }
 
-    // Immediate trivial forced move (unless Coach wants full EV)
     if all_plans.len() == 1 && !cfg.eval_all_candidates {
+        let eq_v = MatchEquity::global().win_prob(v.score[0], v.score[1], v.dealer == v.me);
         return SearchResult {
             best_action: all_plans[0].root_action,
             candidates: vec![CandidateEval {
                 action: all_plans[0].root_action,
-                win_prob: MatchEquity::global().win_prob(v.score[0], v.score[1], v.dealer == v.me),
+                win_prob: eq_v,
                 expected_pts: 0.0,
                 se_win_prob: 0.0,
                 undercut_prob: None,
                 gin_prob: 0.0,
+                cfr_prob: 1.0,
                 worlds: 0,
             }],
             total_worlds: 0,
             elapsed_ms: 0,
             opp_est_dw: 0.0,
             opp_knock_threat: 0.0,
+            cfr_value: eq_v,
+            cfr_entropy: 0.0,
+            neural_active,
+            endgame_active,
         };
     }
 
-    // Instant Gin shortcut when playing (BOTH direct Gin in Disc AND instant (Take -> Gin) in Draw/First!)
+    // Instant Gin shortcut when playing (both direct Gin and Take -> Gin!)
     if !cfg.eval_all_candidates {
         for &p in &all_plans {
-            match (p.root_action, p.followup) {
-                (Action::Disc { c, knock: true }, None)
-                    if deadwood_mask(v.hand_mask ^ (1u64 << c)) == 0 =>
-                {
-                    return SearchResult {
-                        best_action: p.root_action,
-                        candidates: vec![CandidateEval {
-                            action: p.root_action,
-                            win_prob: 0.99,
-                            expected_pts: 45.0,
-                            se_win_prob: 0.0,
-                            undercut_prob: Some(0.0),
-                            gin_prob: 1.0,
-                            worlds: 0,
-                        }],
-                        total_worlds: 0,
-                        elapsed_ms: t0.elapsed().as_millis() as u64,
-                        opp_est_dw: 0.0,
-                        opp_knock_threat: 0.0,
-                    };
+            let is_gin = match (p.root_action, p.followup) {
+                (Action::Disc { c, knock: true }, None) => deadwood_mask(v.hand_mask ^ (1u64 << c)) == 0,
+                (Action::Take, Some(Action::Disc { c, knock: true })) => {
+                    deadwood_mask((v.hand_mask | (1u64 << v.top_pile())) ^ (1u64 << c)) == 0
                 }
-                (Action::Take, Some(Action::Disc { c, knock: true }))
-                    if deadwood_mask((v.hand_mask | (1u64 << v.top_pile())) ^ (1u64 << c)) == 0 =>
-                {
-                    return SearchResult {
-                        best_action: Action::Take,
-                        candidates: vec![CandidateEval {
-                            action: Action::Take,
-                            win_prob: 0.99,
-                            expected_pts: 45.0,
-                            se_win_prob: 0.0,
-                            undercut_prob: Some(0.0),
-                            gin_prob: 1.0,
-                            worlds: 0,
-                        }],
-                        total_worlds: 0,
-                        elapsed_ms: t0.elapsed().as_millis() as u64,
-                        opp_est_dw: 0.0,
-                        opp_knock_threat: 0.0,
-                    };
-                }
-                _ => {}
+                _ => false,
+            };
+            if is_gin {
+                return SearchResult {
+                    best_action: p.root_action,
+                    candidates: vec![CandidateEval {
+                        action: p.root_action,
+                        win_prob: 0.99,
+                        expected_pts: 45.0,
+                        se_win_prob: 0.0,
+                        undercut_prob: Some(0.0),
+                        gin_prob: 1.0,
+                        cfr_prob: 1.0,
+                        worlds: 0,
+                    }],
+                    total_worlds: 0,
+                    elapsed_ms: t0.elapsed().as_millis() as u64,
+                    opp_est_dw: 0.0,
+                    opp_knock_threat: 0.0,
+                    cfr_value: 0.99,
+                    cfr_entropy: 0.0,
+                    neural_active,
+                    endgame_active,
+                };
             }
         }
     }
 
-    let info = PublicInfo::derive(v, profile);
+    let info = PublicInfo::derive_with_net(v, profile, belief_arc.as_deref());
     let mut total_worlds = 0usize;
 
-    // Stage 1: Screen all plans (for Draw/First, ALSO screen even in coach mode to select best Take follow-up cleanly!)
     let is_draw_phase = matches!(v.phase, Phase::Draw | Phase::First);
     let surviving_plans: Vec<Plan> = if (!is_draw_phase && cfg.eval_all_candidates)
         || all_plans.len() <= cfg.keep_top
@@ -556,7 +779,7 @@ pub fn search_best_move(
         all_plans.clone()
     } else {
         let s1_worlds = if cfg.stage1_worlds == 0 { 360 } else { cfg.stage1_worlds };
-        let prepped = prepare_plans(v, &all_plans);
+        let prepped = prepare_plans(v, &info, profile, &all_plans, value_arc.as_deref());
         let b1 = eval_batch(v, &info, &prepped, s1_worlds, seed, cfg);
         total_worlds += b1.n_worlds;
 
@@ -571,7 +794,6 @@ pub fn search_best_move(
 
         let mut keep_idx: Vec<usize> = Vec::new();
         if is_draw_phase {
-            // Always keep Stock/Pass (index 0 in all_plans!) AND top 2 Take follow-up plans!
             keep_idx.push(0);
             let mut take_kept = 0;
             for &(i, _) in &scored {
@@ -580,14 +802,12 @@ pub fn search_best_move(
                     take_kept += 1;
                 }
             }
-            // Put the Stage-1 overall frontrunner first as CRN anchor!
             let frontrunner = scored[0].0;
             if let Some(pos) = keep_idx.iter().position(|&x| x == frontrunner) {
                 keep_idx.swap(0, pos);
             }
         } else {
             keep_idx.extend(scored.iter().take(cfg.keep_top).map(|&(i, _)| i));
-            // Always retain best knock & best non-knock so knock-vs-hold is rigorously verified in Stage 2!
             if let Some(&(best_k, _)) = scored
                 .iter()
                 .find(|&&(i, _)| matches!(all_plans[i].root_action, Action::Disc { knock: true, .. }))
@@ -608,8 +828,8 @@ pub fn search_best_move(
         keep_idx.into_iter().map(|i| all_plans[i]).collect()
     };
 
-    // Stage 2 + Adaptive Deepening on fresh independent worlds (ZERO winner's curse bias!)
-    let prepped = prepare_plans(v, &surviving_plans);
+    // Stage 2 + Adaptive Deepening on fresh independent worlds!
+    let prepped = prepare_plans(v, &info, profile, &surviving_plans, value_arc.as_deref());
     let m = prepped.len();
     let mut accum = eval_batch(
         v,
@@ -638,7 +858,6 @@ pub fn search_best_move(
         }
         let mut ambiguous = false;
         for i in 1..m {
-            // Only care if two candidates with DIFFERENT root_action are close!
             if prepped[i].plan.root_action == prepped[0].plan.root_action && best_i == 0 {
                 continue;
             }
@@ -687,45 +906,98 @@ pub fn search_best_move(
     let sw = accum.sum_w.max(1e-12);
     let n = accum.n_worlds.max(1) as f64;
 
-    // Collapse plans by `root_action`, keeping the highest-EV follow-up per root action!
-    let mut raw: Vec<CandidateEval> = (0..m)
+    // Build per-regime payoff matrix for Regularized CFR+!
+    let mut payoff_mat = vec![[0.0f64; NUM_REGIMES]; m];
+    for i in 0..m {
+        let overall = accum.sum_wp[i] / sw;
+        for r in 0..NUM_REGIMES {
+            if accum.regime_w[r] > 1e-6 {
+                // Shrink slightly toward overall mean when a regime had few samples (prevents small-sample noise!)
+                let rw = accum.regime_w[r];
+                let reg_mean = accum.regime_wp[i][r] / rw;
+                let shrink = (rw / (rw + 18.0)).clamp(0.0, 1.0);
+                payoff_mat[i][r] = shrink * reg_mean + (1.0 - shrink) * overall;
+            } else {
+                payoff_mat[i][r] = overall;
+            }
+        }
+    }
+
+    let mut cfr_rng = Rng::from_seed(seed ^ 0xCFA0_1234_5678_9ABCu64);
+    let cfr_sol = if cfg.use_cfr && m > 1 {
+        Some(solve_subgame_cfr(
+            &payoff_mat,
+            &info.archetype_weights,
+            profile.exploit_trust(),
+            48,
+            cfg.eval_all_candidates,
+            &mut cfr_rng,
+        ))
+    } else {
+        None
+    };
+
+    let mut raw: Vec<(usize, CandidateEval)> = (0..m)
         .map(|i| {
             let wp = accum.sum_wp[i] / sw;
             let pts = accum.sum_pts[i] / sw;
             let var_wp = (accum.sum_wp2[i] - accum.sum_wp[i] * accum.sum_wp[i] / n).max(0.0);
             let se_wp = var_wp.sqrt() / sw;
             let is_knock = prepped[i].knock_info.is_some();
-            CandidateEval {
-                action: prepped[i].plan.root_action,
-                win_prob: wp,
-                expected_pts: pts,
-                se_win_prob: se_wp,
-                undercut_prob: if is_knock {
-                    Some(accum.sum_uc[i] / sw)
-                } else {
-                    None
+            let cfr_p = cfr_sol.as_ref().map(|s| s.strategy[i]).unwrap_or(0.0);
+            (
+                i,
+                CandidateEval {
+                    action: prepped[i].plan.root_action,
+                    win_prob: wp,
+                    expected_pts: pts,
+                    se_win_prob: se_wp,
+                    undercut_prob: if is_knock {
+                        Some(accum.sum_uc[i] / sw)
+                    } else {
+                        None
+                    },
+                    gin_prob: accum.sum_gin[i] / sw,
+                    cfr_prob: cfr_p,
+                    worlds: accum.n_worlds,
                 },
-                gin_prob: accum.sum_gin[i] / sw,
-                worlds: accum.n_worlds,
-            }
+            )
         })
         .collect();
 
     raw.sort_by(|a, b| {
-        let ka = plan_objective(a.win_prob, a.expected_pts, cfg.match_equity);
-        let kb = plan_objective(b.win_prob, b.expected_pts, cfg.match_equity);
+        let ka = plan_objective(a.1.win_prob, a.1.expected_pts, cfg.match_equity);
+        let kb = plan_objective(b.1.win_prob, b.1.expected_pts, cfg.match_equity);
         kb.partial_cmp(&ka).unwrap_or(std::cmp::Ordering::Equal)
     });
 
-    // Deduplicate by root_action (retaining the optimal Take follow-up!)
+    // Deduplicate by root_action (retaining the optimal Take follow-up & summing CFR prob!)
     let mut results: Vec<CandidateEval> = Vec::with_capacity(raw.len());
-    for c in raw {
-        if !results.iter().any(|r| r.action == c.action) {
+    for (_, c) in raw {
+        if let Some(existing) = results.iter_mut().find(|r| r.action == c.action) {
+            existing.cfr_prob += c.cfr_prob;
+        } else {
             results.push(c);
         }
     }
 
-    let best_action = results[0].action;
+    let (best_action, cfr_value, cfr_entropy) = if let Some(ref sol) = cfr_sol {
+        if !cfg.eval_all_candidates {
+            (
+                prepped[sol.chosen_idx].plan.root_action,
+                sol.subgame_value,
+                sol.entropy,
+            )
+        } else {
+            (results[0].action, sol.subgame_value, sol.entropy)
+        }
+    } else {
+        if let Some(r0) = results.first_mut() {
+            r0.cfr_prob = 1.0;
+        }
+        (results[0].action, results[0].win_prob, 0.0)
+    };
+
     SearchResult {
         best_action,
         candidates: results,
@@ -733,5 +1005,9 @@ pub fn search_best_move(
         elapsed_ms: t0.elapsed().as_millis() as u64,
         opp_est_dw: accum.sum_opp_dw / sw,
         opp_knock_threat: accum.sum_opp_knock / sw,
+        cfr_value,
+        cfr_entropy,
+        neural_active,
+        endgame_active,
     }
 }

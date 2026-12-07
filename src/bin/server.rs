@@ -12,12 +12,14 @@ use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gin_house::belief::MatchOpponentProfile;
+use gin_house::belief_net::{get_global_belief_net, load_global_belief_net};
 use gin_house::cards::{hand_to_mask, Rng};
 use gin_house::coach::{analyze_hand, DecisionRecord, HandReport};
 use gin_house::game::{Action, LogEntry, LogKind, Phase, PlayerView};
 use gin_house::json::Json;
 use gin_house::legacy_bot::original_house_move;
 use gin_house::search::{search_best_move, SearchConfig};
+use gin_house::value_net::{get_global_value_net, load_global_value_net};
 
 static REQ_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -234,12 +236,17 @@ fn handle_api_move(body: &str) -> Result<String, String> {
     let win_pct = top.map(|c| (c.win_prob * 1000.0).round() / 10.0).unwrap_or(50.0);
     let ev_pts = top.map(|c| (c.expected_pts * 10.0).round() / 10.0).unwrap_or(0.0);
 
+    let engine_label = if res.neural_active {
+        "Apex Tier-3 ReBeL + CFR+ Grandmaster"
+    } else {
+        "Apex House Grandmaster"
+    };
     let resp = Json::obj(vec![
         ("action", action_to_json(res.best_action)),
         (
             "meta",
             Json::obj(vec![
-                ("engine", Json::Str("Apex House Grandmaster".to_string())),
+                ("engine", Json::Str(engine_label.to_string())),
                 ("worlds", Json::Num(res.total_worlds as f64)),
                 ("elapsedMs", Json::Num(res.elapsed_ms as f64)),
                 ("winProb", Json::Num(win_pct)),
@@ -249,6 +256,9 @@ fn handle_api_move(body: &str) -> Result<String, String> {
                     "oppKnockThreat",
                     Json::Num((res.opp_knock_threat * 1000.0).round() / 10.0),
                 ),
+                ("neuralActive", Json::Bool(res.neural_active)),
+                ("endgameActive", Json::Bool(res.endgame_active)),
+                ("cfrEntropy", Json::Num((res.cfr_entropy * 100.0).round() / 100.0)),
                 ("cores", Json::Num(cores as f64)),
             ]),
         ),
@@ -384,11 +394,20 @@ fn handle_client(mut stream: TcpStream, public_dir: &Path) {
     match (method, raw_path) {
         ("GET", "/api/health") => {
             let cores = thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+            let has_belief = get_global_belief_net().is_some();
+            let has_value = get_global_value_net().is_some();
+            let engine_name = if has_belief && has_value {
+                "Apex Tier-3 ReBeL + CFR+"
+            } else {
+                "Apex House Grandmaster"
+            };
             let resp = Json::obj(vec![
                 ("ok", Json::Bool(true)),
-                ("engine", Json::Str("Apex House Grandmaster".to_string())),
+                ("engine", Json::Str(engine_name.to_string())),
+                ("neuralBelief", Json::Bool(has_belief)),
+                ("neuralValue", Json::Bool(has_value)),
                 ("cores", Json::Num(cores as f64)),
-                ("version", Json::Str("1.0.0".to_string())),
+                ("version", Json::Str("3.0.0".to_string())),
             ])
             .stringify();
             send_response(&mut stream, "200 OK", "application/json", resp.as_bytes(), "no-cache");
@@ -472,6 +491,24 @@ fn main() {
         }
     }
 
+    // Auto-load Tier 3 trained Neural BeliefNet & ApexValueNet if present in models/
+    let belief_status = if Path::new("models/belief_apex.bin").exists() {
+        match load_global_belief_net("models/belief_apex.bin") {
+            Ok(n) => format!("LOADED ({} params)", n.param_count()),
+            Err(e) => format!("failed ({})", e),
+        }
+    } else {
+        "analytical fallback (no models/belief_apex.bin)".to_string()
+    };
+    let value_status = if Path::new("models/value_apex.bin").exists() {
+        match load_global_value_net("models/value_apex.bin") {
+            Ok(n) => format!("LOADED ({} params)", n.param_count()),
+            Err(e) => format!("failed ({})", e),
+        }
+    } else {
+        "rollout-only fallback (no models/value_apex.bin)".to_string()
+    };
+
     let public_dir = find_public_dir();
     let cores = thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
     let addr = format!("127.0.0.1:{}", port);
@@ -481,9 +518,11 @@ fn main() {
     });
 
     println!("=========================================================");
-    println!("  Gin Against the House — Apex Grandmaster Edition");
+    println!("  Gin Against the House — Tier 3 ReBeL + CFR+ Edition");
     println!("  Localhost URL:  http://localhost:{}", port);
-    println!("  Engine Cores:   {} CPU threads (Bayesian 2-Ply PIMC)", cores);
+    println!("  Engine Cores:   {} CPU threads", cores);
+    println!("  BeliefNet:      {}", belief_status);
+    println!("  ApexValueNet:   {}", value_status);
     println!("  Serving From:   {}", public_dir.display());
     println!("=========================================================");
 

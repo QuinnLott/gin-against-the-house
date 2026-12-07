@@ -1,3 +1,6 @@
 /target
 .DS_Store
 *.log
+data_export/
+data_*/
+models/*_gen*.bin

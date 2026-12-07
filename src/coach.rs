@@ -430,6 +430,7 @@ pub fn analyze_hand(
         .collect();
 
     // Run all turn analyses in parallel using thread::scope!
+    let cfg_ref = &cfg;
     let mut reviews: Vec<MoveReview> = thread::scope(|s| {
         let mut handles = Vec::with_capacity(nontrivial.len());
         for (idx, rec) in &nontrivial {
@@ -439,7 +440,7 @@ pub fn analyze_hand(
                 let seed = 0xC0AC_BEEF_0000_0001u64
                     ^ ((idx as u64).wrapping_mul(0x9e3779b97f4a7c15))
                     ^ rec.view.hand_mask;
-                let res = search_best_move(&rec.view, profile, &cfg, seed);
+                let res = search_best_move(&rec.view, profile, cfg_ref, seed);
                 let info = PublicInfo::derive(&rec.view, profile);
                 let best_ev = res.candidates[0].clone();
                 let chosen_ev = res
