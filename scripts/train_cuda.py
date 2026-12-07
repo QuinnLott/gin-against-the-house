@@ -297,7 +297,7 @@ def train_value(args, device):
             pol_ce = -(b_pprobs * log_p.clamp_min(-30.0)).sum(dim=1)
             loss_pol = (pol_ce * b_has_pol).sum() / b_has_pol.sum().clamp_min(1.0)
 
-            loss = 1.4 * loss_wp + 0.9 * loss_pts + 0.35 * loss_gin + 0.6 * loss_ka + 0.35 * loss_pol
+            loss = 1.4 * loss_wp + 0.9 * loss_pts + 0.35 * loss_gin + 0.6 * loss_ka
             opt.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)

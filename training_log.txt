@@ -1,0 +1,28 @@
+
+======================================================================
+TIER 3 ReBeL / CFR+ SELF-PLAY TRAINING PIPELINE (mode=bootstrap)
+boot_hands=30000 | gens=6 | rebel_hands/gen=8000 | gate_matches=108 | epochs=4
+======================================================================
+
+--- GEN 0: Generating 30000 diverse bootstrap hands across all cores ---
+Generated 200955 belief samples & 186587 value samples in 0.1s
+  [BeliefNet] epoch 1/4 train_loss=1.6423
+  [BeliefNet] epoch 2/4 train_loss=1.5246
+  [BeliefNet] epoch 4/4 train_loss=1.4712
+[Gen 0 BeliefNet] val hold_bce=0.5253 danger_bce=0.3624 dw_bin_ce=1.5444 dw_mae=8.38 pts [5.9s]
+Generated 93256 neural-PBS value samples in 1.3s
+  [ValueNet]  epoch 1/4 train_wp_bce=0.5848
+  [ValueNet]  epoch 2/4 train_wp_bce=0.5640
+  [ValueNet]  epoch 4/4 train_wp_bce=0.5567
+[Gen 0 ValueNet]  val wp_brier=0.0395 pts_mae=22.35 policy_ce=0.0043 [2.5s]
+[Gen 0 Gatekeeper] vs Original House: 55-53 (50.9%) | 566 hands | -0.39±1.49 pts/h (z=-0.26) | Gins 161:147 | UC 12:9 [28.5s]
+
+======================================================================
+TIER 3 ReBeL / CFR+ SELF-PLAY TRAINING PIPELINE (mode=ablate)
+boot_hands=120000 | gens=6 | rebel_hands/gen=8000 | gate_matches=108 | epochs=8
+======================================================================
+[Ablation] Apex-v1 (baseline)                   vs OrigHouse:  55- 53 ( 50.9%) |  543h | +0.80±1.58 (z=+0.51) | Gin 171:141 | UC  9: 9 [24.0s]
+[Ablation] +Endgame only                        vs OrigHouse:  51- 57 ( 47.2%) |  552h | -0.73±1.53 (z=-0.48) | Gin 153:150 | UC 12:11 [27.1s]
+[Ablation] +BeliefNet (Radon-Nikodym)           vs OrigHouse:  57- 51 ( 52.8%) |  573h | +1.48±1.46 (z=+1.01) | Gin 162:133 | UC 11: 9 [29.6s]
+[Ablation] +BeliefNet + ValueNet (alpha=0.22)   vs OrigHouse:  67- 41 ( 62.0%) |  579h | +3.59±1.43 (z=+2.51) | Gin 166:129 | UC 30: 9 [25.6s]
+[Ablation] Full Tier 3 (+Safe CFR+)             vs OrigHouse:  60- 48 ( 55.6%) |  627h | +0.41±1.36 (z=+0.30) | Gin 168:163 | UC 15: 6 [34.0s]

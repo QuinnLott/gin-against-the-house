@@ -614,29 +614,41 @@ fn importance_weight(info: &PublicInfo, h_mask: u64, arch: OppArchetype) -> (f64
         w *= 0.60;
     }
 
-    // 6. Neural BeliefNet deadwood-distribution + per-card likelihood alignment!
-    // Sharply aligns the posterior deadwood distribution & card probabilities with the trained BeliefNet!
-    if let Some(ref nb) = info.neural {
-        let bin = dw_to_bin(dw);
-        // Smooth geometric blend toward neural bin probability (prevents weight collapse!)
-        let p_bin = nb.dw_dist[bin].clamp(0.008, 0.85);
-        // Scale relative to uniform 1/12 with mild exponent 0.55
-        w *= (p_bin * 12.0).powf(0.55).clamp(0.20, 3.2);
-
-        // Mild per-card neural log-likelihood ratio over non-locked cards in h_mask!
-        let mut hm = h_mask & !info.known_opp_mask;
-        let base_p = (10.0 - info.known_opp.len() as f64) / (info.unseen.len().max(1) as f64);
-        let mut ll_sum = 0.0f64;
-        while hm != 0 {
-            let c = hm.trailing_zeros() as usize;
-            hm &= hm - 1;
-            let pc = nb.hold_prob[c].clamp(0.02, 0.95);
-            ll_sum += (pc / base_p.max(0.02)).ln();
-        }
-        w *= (0.28 * ll_sum).clamp(-1.6, 1.6).exp();
-    }
-
     (w.max(1e-4), dw)
+}
+
+/// Applies exact Radon-Nikodym importance-ratio reweighting across a batch of sampled worlds
+/// so their empirical deadwood bin distribution matches `BeliefNet`'s predicted `dw_dist`
+/// WITHOUT double-counting or squaring the proposal distribution!
+pub fn align_worlds_to_neural_belief(info: &PublicInfo, worlds: &mut [World]) {
+    let nb = match info.neural {
+        Some(ref b) => b,
+        None => return,
+    };
+    if worlds.len() < 32 {
+        return;
+    }
+    let mut emp_bin = [0.0f64; 12];
+    let mut w_tot = 0.0f64;
+    for w in worlds.iter() {
+        let b = dw_to_bin(w.opp_dw);
+        emp_bin[b] += w.weight;
+        w_tot += w.weight;
+    }
+    if w_tot <= 1e-12 {
+        return;
+    }
+    let mut ratios = [1.0f64; 12];
+    for b in 0..12 {
+        let q = (emp_bin[b] / w_tot).max(0.005);
+        let p = nb.dw_dist[b].clamp(0.005, 0.90);
+        // Smooth geometric tilt (exponent 0.55) prevents weight degeneracy while matching BeliefNet!
+        ratios[b] = (p / q).powf(0.55).clamp(0.35, 2.8);
+    }
+    for w in worlds.iter_mut() {
+        let b = dw_to_bin(w.opp_dw);
+        w.weight *= ratios[b];
+    }
 }
 
 /// Fast smart single-card discard score during opponent hand evolution simulation

@@ -700,33 +700,8 @@ fn train_value_net(
                     drow[3] = kd.clamp(-0.5, 0.5) * 0.6 * inv_b;
                 }
 
-                // 5. Masked Softmax Cross-Entropy on CFR Discard Policy Head!
-                if s.has_policy && s.policy_mask != 0 {
-                    let mut max_l = f32::NEG_INFINITY;
-                    let mut m = s.policy_mask;
-                    while m != 0 {
-                        let c = m.trailing_zeros() as usize;
-                        m &= m - 1;
-                        if row[4 + c] > max_l { max_l = row[4 + c]; }
-                    }
-                    let mut z = 0.0f32;
-                    let mut exps = [0.0f32; 52];
-                    let mut m2 = s.policy_mask;
-                    while m2 != 0 {
-                        let c = m2.trailing_zeros() as usize;
-                        m2 &= m2 - 1;
-                        let e = (row[4 + c] - max_l).exp();
-                        exps[c] = e;
-                        z += e;
-                    }
-                    let mut m3 = s.policy_mask;
-                    while m3 != 0 {
-                        let c = m3.trailing_zeros() as usize;
-                        m3 &= m3 - 1;
-                        let pc = exps[c] / z.max(1e-9);
-                        drow[4 + c] = (pc - s.policy_probs[c]) * 0.35 * inv_b;
-                    }
-                }
+                // Focus 100% of ValueNet capacity on clean un-leaked V_match, V_pts, V_gin, and V_knock_adv!
+                let _ = s.has_policy;
             }
 
             opt.zero_grad();
@@ -1001,6 +976,38 @@ fn main() {
             "[export-boot] {} hands -> {} belief & {} value samples written to {}/ in {:.1}s",
             boot_hands, b_s.len(), v_s.len(), out_d, t0.elapsed().as_secs_f64()
         ));
+        return;
+    }
+
+    // Component ablation verifier: checks each Tier 3 pillar against Original House!
+    if mode == "ablate" {
+        let bnet = Path::new("models/belief_apex.bin").exists().then(|| Arc::new(Mlp::load("models/belief_apex.bin").unwrap()));
+        let vnet = Path::new("models/value_apex.bin").exists().then(|| Arc::new(Mlp::load("models/value_apex.bin").unwrap()));
+
+        let configs: Vec<(&str, SearchConfig)> = vec![
+            ("Apex-v1 (baseline)", SearchConfig::v1_baseline()),
+            ("+Endgame only", SearchConfig { use_endgame: true, ..SearchConfig::v1_baseline() }),
+            ("+BeliefNet (Radon-Nikodym)", SearchConfig {
+                use_neural: true, use_endgame: true, neural_value_blend: 0.0,
+                belief_net_override: bnet.clone(), value_net_override: None, ..SearchConfig::v1_baseline()
+            }),
+            ("+BeliefNet + ValueNet (alpha=0.22)", SearchConfig {
+                use_neural: true, use_endgame: true, neural_value_blend: 0.22,
+                belief_net_override: bnet.clone(), value_net_override: vnet.clone(), ..SearchConfig::v1_baseline()
+            }),
+            ("Full Tier 3 (+Safe CFR+)", SearchConfig {
+                use_neural: true, use_endgame: true, use_cfr: true, neural_value_blend: 0.22,
+                belief_net_override: bnet, value_net_override: vnet, ..SearchConfig::v1_baseline()
+            }),
+        ];
+        for (name, c) in configs {
+            let t0 = Instant::now();
+            let (aw, bw, h, mean, se, ag, bg, au, bu) = run_gatekeeper(&c, None, gate_matches, 2026999);
+            log_line(&format!(
+                "[Ablation] {:36} vs OrigHouse: {:3}-{:3} ({:5.1}%) | {:4}h | {:+.2}±{:.2} (z={:+.2}) | Gin {:3}:{:3} | UC {:2}:{:2} [{:.1}s]",
+                name, aw, bw, 100.0 * aw as f64 / (aw + bw).max(1) as f64, h, mean, se, mean / se.max(1e-9), ag, bg, au, bu, t0.elapsed().as_secs_f64()
+            ));
+        }
         return;
     }
 

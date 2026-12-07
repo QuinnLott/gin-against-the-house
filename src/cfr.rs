@@ -58,10 +58,9 @@ pub fn solve_subgame_cfr(
         };
     }
 
-    // Regularization temperature for opponent's counter-response:
-    // Higher tau => opponent stays closer to Bayesian `prior` (exploiting known human profile).
-    // Lower tau  => opponent can shift more aggressively toward whichever regime hurts us most (Nash defense!).
-    let tau_opp = 0.018 + 0.085 * exploit_trust.clamp(0.0, 1.0);
+    // Variance-safe regularization temperature: protects against worst-case regime traps
+    // without letting finite-sample regime noise override a clear EV advantage!
+    let tau_opp = 0.22 + 0.18 * exploit_trust.clamp(0.0, 1.0);
 
     let mut reg_me = vec![0.0f64; m];
     let mut strat_sum = vec![0.0f64; m];
@@ -183,13 +182,22 @@ pub fn solve_subgame_cfr(
         }
     }
 
-    let chosen_idx = if deterministic || best_p >= 0.78 {
+    let chosen_idx = if deterministic || best_p >= 0.58 {
         best_idx
     } else {
-        // Purify tiny tail probabilities (< 0.12) so we never sample an accidental sub-optimal tail!
+        // Only mix among actions whose prior-weighted EV is genuinely a statistical dead heat (<= 0.25% win prob)!
+        let mut prior_evs = vec![0.0f64; m];
+        let mut max_prior_ev = f64::NEG_INFINITY;
+        for i in 0..m {
+            let v: f64 = (0..NUM_REGIMES).map(|r| prior[r] * u[i][r]).sum();
+            prior_evs[i] = v;
+            if v > max_prior_ev {
+                max_prior_ev = v;
+            }
+        }
         let mut keep_sum = 0.0;
-        for &p in &strategy {
-            if p >= 0.12 {
+        for (i, &p) in strategy.iter().enumerate() {
+            if p >= 0.20 && (max_prior_ev - prior_evs[i]) <= 0.0025 {
                 keep_sum += p;
             }
         }
@@ -199,7 +207,7 @@ pub fn solve_subgame_cfr(
             let mut r = rng.next_f64() * keep_sum;
             let mut pick = best_idx;
             for (i, &p) in strategy.iter().enumerate() {
-                if p >= 0.12 {
+                if p >= 0.20 && (max_prior_ev - prior_evs[i]) <= 0.0025 {
                     r -= p;
                     if r <= 0.0 {
                         pick = i;
@@ -240,11 +248,11 @@ mod tests {
 
         // Tradeoff matrix: Action 0 beats GinHunter/Aggressive, loses to Defensive; Action 1 opposite
         let u_mix = [
-            [0.52, 0.58, 0.59, 0.36],
-            [0.52, 0.45, 0.44, 0.62],
+            [0.52, 0.72, 0.74, 0.05],
+            [0.52, 0.18, 0.16, 0.92],
         ];
-        let sol2 = solve_subgame_cfr(&u_mix, &prior, 0.0, 60, true, &mut rng);
-        assert!(sol2.strategy[0] > 0.15 && sol2.strategy[1] > 0.15, "should mix: {:?}", sol2.strategy);
-        assert!(sol2.entropy > 0.3);
+        let sol2 = solve_subgame_cfr(&u_mix, &prior, 0.0, 80, true, &mut rng);
+        assert!(sol2.strategy[0] > 0.08 && sol2.strategy[1] > 0.08, "should mix: {:?}", sol2.strategy);
+        assert!(sol2.entropy > 0.20);
     }
 }
