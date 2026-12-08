@@ -1,11 +1,9 @@
-// Client-side Web Worker hosting the Tier 3 ReBeL + CFR+ 2x Cross-Machine Neural Ensemble
-// compiled to zero-dependency Rust WebAssembly (SIMD128).
+// Client-side Web Worker hosting the Tier 4 Causal SeqBeliefNet + TwoTowerValueNet Engine
+// compiled to zero-dependency Rust WebAssembly (SIMD128 Int8 dot-product acceleration).
 
 const MODEL_MANIFEST = [
-  { kind: 'belief', url: './models/belief_apex.bin' },
-  { kind: 'belief', url: './models/belief_ensemble_2.bin' },
-  { kind: 'value',  url: './models/value_apex.bin' },
-  { kind: 'value',  url: './models/value_ensemble_2.bin' }
+  { kind: 'seq_belief', url: './models/seq_belief_tier4.bin' },
+  { kind: 'two_tower',  url: './models/two_tower_val_tier4.bin' }
 ];
 
 const encoder = new TextEncoder();
@@ -47,9 +45,15 @@ function loadModelBuffer(kind, buf) {
   new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes);
   let params;
   try {
-    params = kind === 'belief'
-      ? wasm.wasm_add_belief_model(ptr, bytes.length)
-      : wasm.wasm_add_value_model(ptr, bytes.length);
+    if (kind === 'seq_belief') {
+      params = wasm.wasm_set_seq_belief_model(ptr, bytes.length);
+    } else if (kind === 'two_tower') {
+      params = wasm.wasm_set_two_tower_model(ptr, bytes.length);
+    } else if (kind === 'belief') {
+      params = wasm.wasm_add_belief_model(ptr, bytes.length);
+    } else {
+      params = wasm.wasm_add_value_model(ptr, bytes.length);
+    }
   } finally {
     wasm.wasm_free(ptr, bytes.length);
   }
@@ -92,7 +96,7 @@ async function initEngine() {
     postMessage({ type: 'progress', pct: 3, stage: 'Loading WASM engine…' });
 
     const progress = new Array(1 + MODEL_MANIFEST.length).fill(0);
-    const totals = [360000, 3895780, 3895780, 3570930, 3570930];
+    const totals = [481995, 916561, 443658];
     const emitProgress = () => {
       let l = 0, t = 0;
       for (let i = 0; i < progress.length; i++) {
@@ -100,7 +104,7 @@ async function initEngine() {
         t += Math.max(totals[i], progress[i]);
       }
       const pct = Math.min(98, Math.max(3, Math.round((l / t) * 100)));
-      postMessage({ type: 'progress', pct, stage: 'Downloading neural ensemble…' });
+      postMessage({ type: 'progress', pct, stage: 'Downloading Tier 4 neural models…' });
     };
 
     const wasmPromise = fetchWithProgress('./gin_house.wasm', (l, t) => {
@@ -119,14 +123,14 @@ async function initEngine() {
 
     const [wasmBuf, ...models] = await Promise.all([wasmPromise, ...modelPromises]);
 
-    postMessage({ type: 'progress', pct: 99, stage: 'Initializing Tier 3 neural networks…' });
+    postMessage({ type: 'progress', pct: 99, stage: 'Initializing Tier 4 neural networks…' });
     const inst = await WebAssembly.instantiate(wasmBuf, {});
     wasm = inst.instance.exports;
 
     let beliefModels = 0, valueModels = 0;
     for (const m of models) {
       loadModelBuffer(m.kind, m.buf);
-      if (m.kind === 'belief') beliefModels++;
+      if (m.kind === 'belief' || m.kind === 'seq_belief') beliefModels++;
       else valueModels++;
     }
     const totalParams = wasm.wasm_commit_models();
@@ -135,7 +139,7 @@ async function initEngine() {
     postMessage({
       type: 'ready',
       ok: true,
-      engine: 'Apex Tier-3 ReBeL + CFR+ (WASM)',
+      engine: 'Apex Tier-4 Causal SeqBelief + Two-Tower (WASM SIMD128)',
       neuralBelief: beliefModels > 0,
       neuralValue: valueModels > 0,
       beliefModels,

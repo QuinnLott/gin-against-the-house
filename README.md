@@ -1,11 +1,11 @@
-# Gin Against the House — Tier 3 ReBeL + CFR+ Grandmaster Edition
+# Gin Against the House — Tier 4 Causal SeqBelief + Two-Tower Grandmaster Edition
 
 **[Play Online in Your Browser (Free, 100% Client-Side Rust WASM)](https://quinnlott.github.io/gin-against-the-house/)**
 
-A Gin Rummy web app powered by a **zero-dependency Rust Tier 3 Neural ReBeL + CFR+ solver** (`Apex House`, backed by a **3.73M-parameter dual-machine neural ensemble** trained across Apple M5 Max AMX & NVIDIA GeForce RTX 4080 CUDA) and a **real-time Post-Hand & Match Mistake Coach** ("House Post-Mortem").
+A Gin Rummy web app powered by a **zero-dependency Rust Tier 4 Neural ReBeL solver** (`Apex House`, backed by a **`1.33M`-parameter Causal `SeqBeliefNet` + World-Conditional `TwoTowerValueNet`** trained across Apple M5 Max AMX & NVIDIA GeForce RTX 4080 CUDA and quantized to **Int8 SIMD128** — **`1.36 MB` total**, **`11×` smaller** than Tier 3's `14.93 MB` ensemble while winning **`60.8%` (`486–314`)** across 800 full mirrored matches head-to-head against Tier 3) and a **real-time Post-Hand & Match Mistake Coach** ("House Post-Mortem").
 
-- **Zero-server online play:** Compiles directly to **SIMD128 WebAssembly** (~353 KB) and runs the full 3.73M-param neural ensemble + Post-Hand Mistake Coach inside a browser Web Worker on GitHub Pages (~110 ms/move in Chrome).
-- **Full multi-core Grandmaster locally:** Run `./start.sh` to play against the native multi-threaded server (~31,762 avg worlds/move in 41.0 ms avg on 18 cores).
+- **Zero-server online play (`1.84 MB` total payload):** Compiles directly to **SIMD128 WebAssembly** (`482 KB` WASM + `1.36 MB` Int8 models — `8.3×` smaller than Tier 3) and runs the full Tier 4 engine + Post-Hand Mistake Coach inside a browser Web Worker on GitHub Pages with explicit `i32x4_dot_i16x8` Int8 SIMD acceleration.
+- **Full multi-core Grandmaster locally:** Run `./start.sh` to play against the native multi-threaded server (**`55.1 ms` avg**, `134 ms` p95 at **`28,000` avg worlds/move** on 18 cores).
 - **Strict imperfect information:** The House never sees your cards. Every decision and post-hand mistake audit uses strictly public table information (its own hand, the discard pile, and the public log of pickups, discards, and passes).
 
 Rules: Standard Gin (knock ≤ 10) or **Oklahoma Gin** (opening upcard sets the knock limit: 2–9 face value, 10/J/Q/K = 10, Ace = Gin only), match target **100 or 250 points**, Aces low, Gin = +25 with no layoffs, undercut on `def_dw <= knocker_dw` = +25 + diff, void at stock ≤ 2, winner deals next, optional manual meld arrangement.
@@ -26,77 +26,72 @@ Then open **http://localhost:8787** in your browser (or set `PORT=9000 ./start.s
 
 ---
 
-## External Open-Source Bot Gauntlet (9 Unseen Bots, 5 Independent Repos)
+## Tier 4 vs. Tier 3 Head-to-Head (`800` Full Mirrored Matches + `2,000` AIVAT Paired Hands)
 
-Every external matchup ran **inside the opponent's own native engine** under strict imperfect information (zero peeking at opponent hands or stock order), paired seat-swapped deals, and bit-for-bit card/deadwood/pile-replay invariant verification. None of these bots were ever played or seen during training, and Tier 3 ran at **`SearchConfig::tournament()`** depth (~1.5k worlds/move — matching browser WASM and ~18× shallower than localhost `grandmaster()`). Full methodology and per-match breakdowns are in [BENCHMARKS.md](BENCHMARKS.md).
+Every internal gate ran paired seat-swapped deals/matches in the exact same process against the frozen Tier 3 champion (`f009778`) at equal `SearchConfig::tournament()` depth (`~1.5k` worlds/move), with zero-bias stock-draw AIVAT variance reduction (`1.4×–1.9×` VR). Full phase-by-phase results (4A → 4B → 4C → 4D), belief calibration, oracle ceiling, and exploitability tests are in [BENCHMARKS.md](BENCHMARKS.md).
 
-### 1. Head-to-Head inside [`AlecShelley/gin-rummy-bot`](https://github.com/AlecShelley/gin-rummy-bot) (`sim.py` + `fullrules.py`, Standard Gin `knock ≤ 10`)
+### Full Mirrored Matches vs. Tier 3 (`200` Matches per Format, `6,256` Hands Total)
 
-Tested in Alec Shelley's own Python engine with full scoring (optimal layoffs, adversarial knocker spread, +25 Gin/undercut, real P1→P2→forced-stock opening). Because Alec's repo defaults to Oklahoma knock limits and single-hand GTO `pts/hand`, we ran Standard Gin (`going_out_deadwood_count = 10`), tested Alec's `v10` champion **both with and without his Oklahoma opening/turn-2 books**, and disabled Tier 3's match-equity table (`singleHand: true`) for single-hand runs:
+| Match Format | Tier 4 vs. Tier 3 | Match Win % (95% Pair CI) | Paired `z` | Pair Sweeps | Avg Net `pts/hand` | Gins (Tier 4 : Tier 3) | Undercuts Won |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **100-pt Standard** | **118 – 82** | **59.0% ± 6.1%** | **+2.88** | 30 – 12 | **+2.81** (`904h`) | **247 : 219** | 19 : 22 |
+| **250-pt Standard** | **131 – 69** | **65.5% ± 6.3%** | **+4.79** | **41 – 10** | **+3.90** (`2,272h`) | **712 : 625** | **37 : 64** |
+| **100-pt Oklahoma** | **126 – 74** | **63.0% ± 5.7%** | **+4.49** | **33 – 7** | **+4.21** (`886h`) | **346 : 273** | 10 : 17 |
+| **250-pt Oklahoma** | **111 – 89** | **55.5% ± 5.7%** | **+1.88** | 23 – 12 | **+2.10** (`2,194h`) | **815 : 778** | **14 : 43** |
+| **All 4 Formats Pooled (`800` Matches)** | **486 – 314** | **60.8%** | — | **127 – 41** | **+3.15** (`6,256h`) | **2,120 : 1,895** | **80 : 146** |
 
-| Unseen Opponent | Repo / Paper | Paired Deals (Hands) | Single-Hand Net `pts/hand` (95% CI) | Paired `z` | Decisive Hands | 100-pt Match Win % (200g) |
-|---|---|---:|---:|---:|---:|---:|
-| **Alec Shelley `v10`** (`HomeV8Policy`, full champion) | [`AlecShelley/gin-rummy-bot`](https://github.com/AlecShelley/gin-rummy-bot) | 500 (1,000) | **+8.50 ± 1.82** | **+9.17** | **63.2%** (`346:162` Gins) | — |
-| **Alec Shelley `v10-nobook`** (pure PF + 2-ply, no OK books) | [`AlecShelley/gin-rummy-bot`](https://github.com/AlecShelley/gin-rummy-bot) | 250 (500) | **+9.16 ± 2.37** | **+7.58** | **66.5%** (`177:90` Gins) | — |
-| **AIIDE-2026 `GoldStandardAgent`** | [`Nikelroid/adversarial-coevolution`](https://github.com/Nikelroid/adversarial-coevolution) ([arXiv:2607.06854](https://arxiv.org/abs/2607.06854)) | 250 (500) | **+7.21 ± 2.40** | **+5.88** | **52.8%** (`59:1` UC) | **74.5%** (`149–51`, sweeps `53–4`) |
-| **Alec Shelley `FastTeacher`** | [`AlecShelley/gin-rummy-bot`](https://github.com/AlecShelley/gin-rummy-bot) | 250 (500) | **+14.44 ± 2.50** | **+11.34** | **77.0%** (`229:91` Gins) | **87.5%** (`175–25`, sweeps `76–1`) |
-| **RLCard `GinRummyNoviceRuleAgent`** | [`datamllab/rlcard`](https://github.com/datamllab/rlcard) | 250 (500) | **+20.21 ± 2.10** | **+18.87** | **70.5%** (`137:1` Gins) | **98.0%** (`196–4`, sweeps `96–0`) |
+- **Single-hand AIVAT paired gates (`1,000` hands each):** **`+2.59 ± 1.57`** pts/hand (`z = +3.23`, `Gins 259:216`, `UC 17:28`) vs. Tier 3 in Standard; **`+1.73 ± 1.57`** (`z = +2.16`) vs. Tier 3 in Oklahoma; **`+2.84 ± 1.63`** (`z = +3.41`, `UC 9:24`) vs. `Apex-v1` in Oklahoma.
+- **Oracle Ceiling & Adversarial Exploitability:** Halved the gap to a **Hand-Oracle** peeking at the opponent's exact 10 cards (`+5.30 → +2.63 ± 1.90` AIVAT), closed to **`+0.68 ± 1.57`** (`z = +0.84`) of an omniscient **Knock-Timing-Oracle**, and went **0/3 exploited** (`+11.66` vs. `Pure-Gin-Camper`, `+4.09` vs. `Turbo-Knocker`, `+13.74` vs. `Belief-Poisoner`).
+- **Int8 Quantization Parity Gate (`2,000` hands, Std + OK pooled):** **`+0.18 ± 0.98`** AIVAT (`z = +0.36`, `977–978` decisive hands = `50.0%` exact) — zero quantization loss while shrinking models **`5.32 MB → 1.36 MB` (`3.91×`)**.
 
-- Pooled across all **1,500 paired hands** vs. Alec Shelley's `v10`: **`+8.72 ± 1.45` pts/hand** (`z = +11.80`), **`64.3%`** decisive hands, **`523 : 252` Gins (`2.08×`)**, **`60 : 34` Undercuts (`1.76×`)**.
+---
 
-### 2. Head-to-Head inside [`jdh8/gin-rummy-engine`](https://github.com/jdh8/gin-rummy-engine) (`--rules eaai --alternate-dealer`, 100-pt Mirrored Matches)
+## External Open-Source Bot Gauntlet (Unseen Bots, Independent Engines)
+
+Every external matchup ran **inside the opponent's own native engine** under strict imperfect information, paired seat-swapped deals, and bit-for-bit card/deadwood/pile-replay invariant verification (`5,000/5,000` deadwood parity, `0` mismatches) at **`SearchConfig::tournament()`** depth.
+
+### 1. Head-to-Head inside [`jdh8/gin-rummy-engine`](https://github.com/jdh8/gin-rummy-engine) (`--rules eaai --alternate-dealer`, 100-pt Mirrored Matches)
 
 | Candidate | Unseen Opponent (`jdh8` engine) | Mirrored Games | Win Rate (95% Pair-Cluster CI) | Raw Pts/Game Margin | Pair Sweeps | Paired `z` |
 |---|---|---:|---:|---:|---:|---:|
 | Original House (`makeBot`) | `jdh8 mc:512` | 1,000 (seeds 7+8) | 55.6% (`52.8–58.4%`) | +9.32 | 133 – 77 | +3.92 |
-| Apex-v1 (non-neural Tier 1) | `jdh8 mc:512` | 500 (seed 7) | 57.8% (`53.6–62.0%`) | +12.65 | 81 – 42 | +3.60 |
-| **Tier 3 2× Neural Ensemble** | **`jdh8 mc:512`** | **1,000 (seeds 7+8)** | **63.9%** (`60.9–66.9%`) | **+21.99** (2.36× House) | **201 – 62** | **+9.27** |
-| `jdh8 mc:512` (`jdh8` README ref) | `marjj-v5-surrogate` | 12,000 | 53.6% (`52.7–54.4%`) | — | — | — |
+| Tier 3 2× Neural Ensemble | `jdh8 mc:512` | 1,000 (seeds 7+8) | 63.9% (`60.9–66.9%`) | +21.99 | 201 – 62 | +9.27 |
+| **Tier 4 (`1.36 MB` Int8)** | **`jdh8 mc:512`** | **2,000 (seeds 7+8)** | **67.05%** (`65.1–69.0%`) | **+27.63** (`2.96×` House) | **428 – 87** | **+17.07** |
 | Original House (`makeBot`) | `marjj-v5-surrogate` | 500 (seed 7) | 64.4% (`60.5–68.3%`) | +21.20 | 95 – 23 | +7.29 |
-| **Tier 3 2× Neural Ensemble** | **`marjj-v5-surrogate`** | **500 (seed 7)** | **73.4%** (`69.7–77.1%`) | **+36.53** | **131 – 14** | **+12.29** |
-| **Tier 3 2× Neural Ensemble** | **`eaai` (`SimpleGinRummyPlayer`)** | **500 (seed 7)** | **75.2%** (`71.6–78.8%`) | **+37.70** | **136 – 10** | **+13.84** |
-| **Tier 3 2× Neural Ensemble** | **`gold-paper`** | **500 (seed 7)** | **81.4%** (`78.2–84.6%`) | **+51.60** | **161 – 4** | **+19.23** |
-| **Tier 3 2× Neural Ensemble** | **`jdh8 greedy` (`HeuristicBot`)** | **500 (seed 7)** | **85.2%** (`82.2–88.2%`) | **+60.84** | **179 – 3** | **+23.04** |
+| Tier 3 2× Neural Ensemble | `marjj-v5-surrogate` | 500 (seed 7) | 73.4% (`69.7–77.1%`) | +36.53 | 131 – 14 | +12.29 |
+| **Tier 4 (`1.36 MB` Int8)** | **`marjj-v5-surrogate`** | **1,000 (seed 7)** | **76.0%** (`73.6–78.4%`) | **+42.94** | **275 – 15** | **+20.88** |
 
-- Non-overlapping lift over Original House on unseen bots: **+8.3 pp** vs. `mc:512` (`z = +3.99`, `p < 0.0001`) and **+9.0 pp** vs. `marjj-v5-surrogate` (`z = +3.28`, `p = 0.001`).
+### 2. Head-to-Head inside [`AlecShelley/gin-rummy-bot`](https://github.com/AlecShelley/gin-rummy-bot) (`sim.py` + `fullrules.py`, Standard & Oklahoma Gin)
 
----
+Tier 4 natively supports both Standard Gin (`knock ≤ 10`) and **Oklahoma Gin** (`knock ≤ flip_value`, Ace = Gin-only — Alec Shelley's native home variant where his `v10` opening/turn-2 books were tuned):
 
-## Internal Head-to-Head Tournament Benchmarks (Matches to 100)
+| Candidate | Unseen Opponent | Ruleset | Paired Deals (Hands) | Single-Hand Net `pts/hand` (95% CI) | Paired `z` | Decisive Win % | Gins (Us : Opp) |
+|---|---|---|---:|---:|---:|---:|---:|
+| **Tier 4** | **Alec Shelley `v10`** (`HomeV8Policy`, native home rules) | **Oklahoma Gin** | **250 (500)** | **+9.92 ± 2.84** | **+6.86** | **65.5%** (`323–170`) | **245 : 106** (`2.31×`) |
+| **Tier 4** | **Alec Shelley `v10`** (`HomeV8Policy`) | **Standard Gin** | **500 (1,000)** | **+7.81 ± 1.76** | **+8.68** | **61.9%** (`607–373`) | **356 : 158** (`2.25×`) |
 
-| Matchup | Matches (to 100) | Match Win Rate | Hands | Avg Net Pts / Hand | Gins (Us : Opp) | Undercuts Won |
-|---|---:|---:|---:|---:|---:|---:|
-| **Tier 3 Ensemble** vs Baseline (JS) | **227 – 61** | **78.8%** | 1,736 | **+7.54 ± 0.72** (`z = +10.48`) | 300 : 34 | 205 : 5 |
-| **Tier 3 Ensemble** vs PLUS Policy (JS) | **206 – 82** | **71.5%** | 1,602 | **+6.57 ± 0.80** (`z = +8.20`) | 465 : 147 | 72 : 5 |
-| **Tier 3 Ensemble** vs Original House (`makeBot`, 860m combined) | **552 – 308** | **64.2%** | 4,448 | **+4.13 ± 0.53** (`z = +7.81`) | 1,401 : 988 | 105 : 96 |
-| **Tier 3 Ensemble** vs Apex-v1 (Non-Neural Tier 1, 720m) | **408 – 312** | **56.7%** | 3,425 | **+2.64 ± 0.65** (`z = +4.08`) | 1,081 : 953 | 47 : 60 |
-
-- **Live `localhost:8787` `grandmaster()` performance (Apple M5 Max, 18 cores + AMX):** **41.0 ms average** (`99 ms` p95, `103 ms` max) at **31,762 average worlds/move** with all 4 ensemble networks (3.73M parameters) active.
+*(Tier 3 baselines against `GoldStandardAgent`, `FastTeacher`, `RLCard`, `eaai`, `gold-paper`, and `jdh8 greedy` are archived in [BENCHMARKS.md](BENCHMARKS.md).)*
 
 ---
 
-## Architecture
+## Tier 4 Architecture
 
-- **`src/nn.rs`** — Zero-dependency Residual SiLU MLP + AdamW + cosine LR + inverted residual dropout engine accelerated by **Apple AMX BLAS (`Accelerate.framework` `cblas_sgemm`)** on macOS and 8-wide SIMD-vectorized portable GEMM/GEMV for x86 AVX2 / ARM NEON / WebAssembly SIMD128.
-- **`src/belief_net.rs`** — Sequence-Aware Neural Opponent Belief & Card-Danger Network (`BeliefNet`: `560 → 512 → 512 → 512 → 256 → 117`, **973,941 params per model**). Predicts 52 per-card opponent hold probabilities, 52 per-card meld danger probabilities, a 12-bin opponent deadwood distribution, and expected opponent deadwood strictly from public turn history.
-- **`src/value_net.rs`** — Public-Belief Value & Second-Order Theory-of-Mind Network (`ApexValueNet`: `432 → 512 → 512 → 512 → 256 → 56`, **892,728 params per model**). Evaluates post-discard Public Belief States including second-order exposure of what the opponent can infer about our hand.
-- **`models/` (2× Cross-Machine Neural Ensemble — 3,733,338 params total):**
-  - `belief_apex.bin` + `value_apex.bin` — Trained on **Apple M5 Max** (18 cores + AMX BLAS): 480k bootstrap hands + 10 iterative ReBeL/CFR+ self-play generations.
-  - `belief_ensemble_2.bin` + `value_ensemble_2.bin` — Independently trained on **NVIDIA RTX 4080 CUDA** (`scripts/train_cuda.py`): 650k bootstrap hands + 4 CUDA ReBeL self-play rounds (`wp_brier = 0.0121`, `hold_bce = 0.5016`). See [darksoul_training_report.md](darksoul_training_report.md).
-- **`src/cards.rs`, `src/belief.rs`, `src/eval.rs`, `src/cfr.rs`, `src/endgame.rs`, `src/search.rs`** — 52-card `u64` bitboards, 8 KB L1 suit deadwood LUT, batch Radon-Nikodym neural belief alignment, dealer-aware Match Equity DP, Regularized CFR+ equilibrium refinement, exact wall-void endgame solver, and joint 2-ply `(Take -> Discard/Knock)` root search.
-- **`src/coach.rs`** — **House Post-Mortem Mistake Analyzer** grading every non-forced human turn strictly from the player's true imperfect-information view.
-- **`src/api.rs`, `src/wasm.rs`, `public/wasm-worker.js`** — Shared zero-dependency JSON API compiled both into the native HTTP server (`gin-server`) and into a 353 KB SIMD128 WebAssembly module for static browser hosting.
+- **`src/seq_belief.rs` (`GINSB002`, `899,824` params, `917 KB` Int8)** — Single causal **GRU (`60 → 160`) + Residual Head MLP** reading the exact chronological turn-by-turn public action log (up to 48 plies) and predicting 52 card hold probabilities, 52 meld-danger probabilities, a 12-bin opponent deadwood distribution, and expected opponent deadwood for both Standard and Oklahoma knock limits, paired with a **suit-symmetry-tied 96-meld Boltzmann factor model (`MeldFactors`)**. Pretrained on `1.28M` hands + fine-tuned on `825K` 100% pure-search states on RTX 4080; outperforms Tier 3's 2× `1.95M`-param BeliefNet ensemble on every calibration metric at half the parameters.
+- **`src/two_tower_value.rs` (`GINTW002`, `429,103` params, `444 KB` Int8)** — World-conditional **Factorized Two-Tower Value Network**: `PlanTower` (`384 → 320 → 320 → 89`) encodes each candidate 10-card plan once, `WorldTower` (`328 → 256 → 256 → 89`) encodes sampled opponent worlds in one batched GEMM, and a bilinear + direct interaction head outputs a **25-bin signed-points distribution** projected through the exact `MatchEquity` DP table (working identically for single-hand, 100-pt, 250-pt, and Oklahoma). Trained on `1.68M` multi-candidate CRN records + `767K` 100% pure-search outcome-anchored CRN records (`value-search-v2`).
+- **`src/belief.rs` & `src/search.rs`** — Wang-Landau entropy-compensated **Metropolis Swap-Chain MCMC** over opponent hands directly honoring `SeqBeliefNet` `hold_prob` and `MeldFactors`, **exact opponent-hand enumeration (`stock ≤ 4`)**, exact wall-aware **endgame solver (`stock ≤ 6`)**, post-merge global **Radon-Nikodym alignment**, belief-marginalized **Stock Expectimax**, per-policy relative world-conditional Two-Tower fusion (`two_tower_blend = 0.45`), and generalized Oklahoma `knock_limit` + multi-policy `ContKnockPolicy::{Balanced, GinHunt, FastKnock}` maximization.
+- **`src/nn.rs`** — Zero-dependency neural runtime with **Apple AMX BLAS (`Accelerate.framework` `cblas_sgemm`)** on macOS, per-row symmetric **Int8 quantization**, and an explicit **WebAssembly SIMD128 `i32x4_dot_i16x8`** matmul kernel for browser execution.
+- **`src/coach.rs`, `src/api.rs`, `src/wasm.rs`, `public/wasm-worker.js`** — Shared zero-dependency JSON API + **House Post-Mortem Mistake Analyzer** compiled into both the native HTTP server (`gin-server`) and the `482 KB` SIMD128 WebAssembly bundle.
 
 ---
 
 ## Building & Deploying GitHub Pages
 
 ```bash
-# Run unit tests & local benchmarks
+# Run unit tests & local latency/benchmark check
 cargo test --release
-cargo run --release --bin gin-benchmark -- --full
+cargo run --release --bin gin-benchmark -- --orig-only --quick
 
-# Build WASM and publish static site to the gh-pages branch
+# Build SIMD128 WASM and publish static site (1.84 MB total) to the gh-pages branch
 ./scripts/deploy_pages.sh
 ```
 

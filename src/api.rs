@@ -235,12 +235,12 @@ pub fn handle_move_json(body: &str, seed: u64, cores: usize, is_wasm: bool) -> R
 
     let engine_label = if is_wasm {
         if res.neural_active {
-            "Apex Tier-3 ReBeL + CFR+ (WASM)"
+            "Apex Tier-4 Causal SeqBelief + Two-Tower (WASM SIMD128)"
         } else {
             "Apex House (WASM)"
         }
     } else if res.neural_active {
-        "Apex Tier-3 ReBeL + CFR+ Grandmaster"
+        "Apex Tier-4 Causal SeqBelief + Two-Tower Grandmaster"
     } else {
         "Apex House Grandmaster"
     };

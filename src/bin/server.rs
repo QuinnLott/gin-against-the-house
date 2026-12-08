@@ -253,7 +253,7 @@ fn handle_api_move(body: &str) -> Result<String, String> {
     let ev_pts = top.map(|c| (c.expected_pts * 10.0).round() / 10.0).unwrap_or(0.0);
 
     let engine_label = if res.neural_active {
-        "Apex Tier-3 ReBeL + CFR+ Grandmaster"
+        "Apex Tier-4 Causal SeqBelief + Two-Tower Grandmaster"
     } else {
         "Apex House Grandmaster"
     };

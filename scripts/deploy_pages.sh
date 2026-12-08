@@ -24,12 +24,12 @@ git worktree add --orphan -b gh-pages "$STAGE_DIR" >/dev/null
 cp -R public/* "$STAGE_DIR/"
 cp "$WASM_BIN" "$STAGE_DIR/gin_house.wasm"
 mkdir -p "$STAGE_DIR/models"
-cp models/belief_apex.bin models/belief_ensemble_2.bin models/value_apex.bin models/value_ensemble_2.bin "$STAGE_DIR/models/"
+cp models/seq_belief_tier4.bin models/two_tower_val_tier4.bin "$STAGE_DIR/models/"
 touch "$STAGE_DIR/.nojekyll"
 
 echo "[3/3] Pushing static site to gh-pages branch..."
 git -C "$STAGE_DIR" add -A
-git -C "$STAGE_DIR" commit -m "Deploy Tier 3 WASM static site to GitHub Pages" >/dev/null
+git -C "$STAGE_DIR" commit -m "Deploy Tier 4 WASM static site to GitHub Pages" >/dev/null
 git push --force origin gh-pages
 
 echo "Done! Static bundle pushed to gh-pages."

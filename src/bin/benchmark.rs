@@ -327,17 +327,32 @@ fn main() {
     let full = args.iter().any(|a| a == "--full");
     let orig_only = args.iter().any(|a| a == "--orig-only");
 
-    // Auto-load Tier 3 Cross-Machine Ensemble weights (matching gin-server!)
-    let b_nets = load_ensemble(&["belief_apex.bin", "belief_ensemble_2.bin", "belief_ensemble_3.bin"]);
-    let v_nets = load_ensemble(&["value_apex.bin", "value_ensemble_2.bin", "value_ensemble_3.bin"]);
-    let b_params: usize = b_nets.iter().map(|m| m.param_count()).sum();
-    let v_params: usize = v_nets.iter().map(|m| m.param_count()).sum();
-    println!(
-        "Loaded Tier 3 Neural Ensemble: {} BeliefNet ({} params) + {} ApexValueNet ({} params)",
-        b_nets.len(), b_params, v_nets.len(), v_params
-    );
-    if !b_nets.is_empty() { set_global_belief_ensemble(b_nets); }
-    if !v_nets.is_empty() { set_global_value_ensemble(v_nets); }
+    // Auto-load Tier 4 Causal SeqBeliefNet + TwoTowerValueNet (or fallback to Tier 3 ensemble)
+    let mut tier4_loaded = false;
+    if Path::new("models/seq_belief_tier4.bin").exists() {
+        if let Ok(sb) = gin_house::seq_belief::load_global_seq_belief_net(Path::new("models/seq_belief_tier4.bin")) {
+            println!("Loaded Tier 4 SeqBeliefNet ({} params, 96-meld={})", sb.param_count(), sb.meld_factors.trained);
+            tier4_loaded = true;
+        }
+    }
+    if Path::new("models/two_tower_val_tier4.bin").exists() {
+        if let Ok(tt) = gin_house::two_tower_value::load_global_two_tower_net(Path::new("models/two_tower_val_tier4.bin")) {
+            println!("Loaded Tier 4 TwoTowerValueNet ({} params)", tt.param_count());
+            tier4_loaded = true;
+        }
+    }
+    if !tier4_loaded {
+        let b_nets = load_ensemble(&["belief_apex.bin", "belief_ensemble_2.bin", "belief_ensemble_3.bin"]);
+        let v_nets = load_ensemble(&["value_apex.bin", "value_ensemble_2.bin", "value_ensemble_3.bin"]);
+        let b_params: usize = b_nets.iter().map(|m| m.param_count()).sum();
+        let v_params: usize = v_nets.iter().map(|m| m.param_count()).sum();
+        println!(
+            "Loaded Tier 3 Neural Ensemble: {} BeliefNet ({} params) + {} ApexValueNet ({} params)",
+            b_nets.len(), b_params, v_nets.len(), v_params
+        );
+        if !b_nets.is_empty() { set_global_belief_ensemble(b_nets); }
+        if !v_nets.is_empty() { set_global_value_ensemble(v_nets); }
+    }
 
     measure_live_grandmaster_latency();
 
