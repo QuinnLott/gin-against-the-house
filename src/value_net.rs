@@ -211,7 +211,8 @@ pub fn extract_value_features(
         }
     }
 
-    // Also count live meld extensions + exact 1-draw Gin / Knock outs!
+    // Also count live meld extensions + exact 1-draw Gin / Knock outs (respecting Oklahoma knock_limit!)
+    let k_lim = info.knock_limit.min(10);
     let mut gin_outs = 0.0f32;
     let mut knock_outs = 0.0f32;
     let mut lm = live_mask;
@@ -222,7 +223,7 @@ pub fn extract_value_features(
             live_outs_mask |= 1u64 << c;
         }
         // Only check exact 1-draw Gin/Knock outs when hand is close enough (fast!)
-        if dw <= 22 && ((live_outs_mask & (1u64 << c)) != 0 || card_pts(c) <= 4) {
+        if dw <= k_lim.saturating_add(12) && ((live_outs_mask & (1u64 << c)) != 0 || card_pts(c) <= 4) {
             let h11 = h10 | (1u64 << c);
             // Best single discard among deadwood cards (approx min dw after 1 draw)
             let mut best1 = 255u8;
@@ -238,7 +239,7 @@ pub fn extract_value_features(
             if best1 == 0 {
                 gin_outs += 1.0;
             }
-            if best1 <= 10 {
+            if best1 <= k_lim {
                 knock_outs += 1.0;
             }
         }
@@ -349,8 +350,8 @@ pub fn extract_value_features(
     let mut k = 376;
     out[k] = (dw as f32) / 60.0; k += 1;
     out[k] = if dw == 0 { 1.0 } else { 0.0 }; k += 1;
-    out[k] = if dw <= 10 { 1.0 } else { 0.0 }; k += 1;
-    out[k] = if dw <= 10 { (10 - dw) as f32 / 10.0 } else { 0.0 }; k += 1;
+    out[k] = if dw <= k_lim { 1.0 } else { 0.0 }; k += 1;
+    out[k] = if dw <= k_lim && k_lim > 0 { (k_lim - dw) as f32 / (k_lim as f32) } else { 0.0 }; k += 1;
     out[k] = (melded_mask.count_ones() as f32) / 10.0; k += 1;
     out[k] = (dn as f32) / 10.0; k += 1;
     out[k] = (gin_outs / 8.0).min(1.5); k += 1;
@@ -393,33 +394,19 @@ pub fn extract_value_features(
     out[k] = if second_order.just_discarded.is_some() { 1.0 } else { 0.0 }; k += 1;
     // Opponent's exact deadwood CDF at our current deadwood (approx undercut risk if we knock!)
     let mut approx_uc = 0.0f32;
-    if dw <= 10 {
+    if dw <= k_lim {
         let my_bin = crate::belief_net::dw_to_bin(dw);
         for bi in 0..=my_bin.min(DW_BINS - 1) {
             approx_uc += out[364 + bi];
         }
     }
     out[k] = approx_uc; k += 1;
-    // Online opponent exploitative profile features
-    let avg_k_dw = if profile.total_opp_knocks > 0 {
-        (profile.sum_opp_knock_dw as f32 / profile.total_opp_knocks as f32) / 10.0
-    } else {
-        0.55
-    };
-    let take_rate = if profile.total_opp_turns > 0 {
-        (profile.total_opp_takes as f32 / profile.total_opp_turns as f32).min(1.0)
-    } else {
-        0.18
-    };
-    let gin_rate = if profile.hands_observed > 0 {
-        (profile.total_opp_gins as f32 / profile.hands_observed as f32).min(1.0)
-    } else {
-        0.20
-    };
-    out[k] = avg_k_dw; k += 1;
-    out[k] = take_rate; k += 1;
-    out[k] = gin_rate; k += 1;
-    out[k] = (profile.hands_observed.min(10) as f32) / 10.0; k += 1;
+    // Online opponent profile features — pinned to training-time defaults (Audit #5)
+    let _ = profile;
+    out[k] = 0.55; k += 1;
+    out[k] = 0.18; k += 1;
+    out[k] = 0.20; k += 1;
+    out[k] = 0.0; k += 1;
 
     // 8 deadwood rank-bucket features (how many deadwood cards in A-2, 3-4, 5-6, 7-8, 9-10, J-K, etc.)
     let mut r_buckets = [0.0f32; 8];

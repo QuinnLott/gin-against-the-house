@@ -248,26 +248,15 @@ pub fn extract_belief_features(
     };
     k += 1;
     out[k] = min_disc_pts / 10.0; k += 1;
-    // Online opponent profile features (4)
-    let avg_k_dw = if profile.total_opp_knocks > 0 {
-        (profile.sum_opp_knock_dw as f32 / profile.total_opp_knocks as f32) / 10.0
-    } else {
-        0.55
-    };
-    let take_rate = if profile.total_opp_turns > 0 {
-        (profile.total_opp_takes as f32 / profile.total_opp_turns as f32).min(1.0)
-    } else {
-        0.18
-    };
-    let gin_rate = if profile.hands_observed > 0 {
-        (profile.total_opp_gins as f32 / profile.hands_observed as f32).min(1.0)
-    } else {
-        0.20
-    };
-    out[k] = avg_k_dw; k += 1;
-    out[k] = take_rate; k += 1;
-    out[k] = gin_rate; k += 1;
-    out[k] = (profile.hands_observed.min(10) as f32) / 10.0; k += 1;
+    // Online opponent profile features (4) — pinned to training-time defaults (Audit #5:
+    // Tier 3 training always passed MatchOpponentProfile::default(), so feeding live
+    // match stats here pushed BeliefNet OOD; match adaptation is handled cleanly by the
+    // Bayesian knock-threshold posterior in belief.rs).
+    let _ = profile;
+    out[k] = 0.55; k += 1;
+    out[k] = 0.18; k += 1;
+    out[k] = 0.20; k += 1;
+    out[k] = 0.0; k += 1;
 
     // 13 rank discard counts (539..552)
     for r in 0..13 {

@@ -257,10 +257,21 @@ impl Default for ApexWeights {
     }
 }
 
-/// Evaluates the offensive strength of a 10-card hand mask (higher is better!).
-/// Runs in ~120 nanoseconds with zero heap allocations.
+/// Evaluates the offensive strength of a 10-card hand mask (higher is better!),
+/// generalized for any legal `knock_limit` (10 Standard, 0..=10 Oklahoma).
 #[inline]
 pub fn eval_hand_10(hand_mask: u64, seen_mask: u64, stage: usize, w: &ApexWeights) -> f64 {
+    eval_hand_10_for_limit(hand_mask, seen_mask, stage, 10, w)
+}
+
+#[inline]
+pub fn eval_hand_10_for_limit(
+    hand_mask: u64,
+    seen_mask: u64,
+    stage: usize,
+    knock_limit: u8,
+    w: &ApexWeights,
+) -> f64 {
     let (dw, dead_mask) = deadwood_and_dead_mask(hand_mask);
     if dw == 0 {
         return 250.0; // Instant Gin!
@@ -388,15 +399,24 @@ pub fn eval_hand_10(hand_mask: u64, seen_mask: u64, stage: usize, w: &ApexWeight
         score += w.extend_out * (ext_outs.min(6) as f64) * out_mult;
     }
 
-    // 3. Knock-readiness & ballast bonus
-    if dw <= 10 {
-        score += 4.0 + (10 - dw) as f64 * 0.45;
-    } else if dw <= 20 {
-        let one_swap_dw = dw.saturating_sub(max_dead_pts);
-        if one_swap_dw <= 7 {
-            score += 1.6 * (8 - one_swap_dw) as f64 * 0.30;
+    // 3. Knock-readiness & ballast bonus (generalized to Oklahoma knock_limit, Audit #8!)
+    let kl = knock_limit.min(10);
+    if kl >= 1 {
+        if dw <= kl {
+            score += 4.0 + (kl - dw) as f64 * 0.45;
+        } else if dw <= kl.saturating_add(10) {
+            let one_swap_dw = dw.saturating_sub(max_dead_pts);
+            let near_lim = kl.min(7);
+            if one_swap_dw <= near_lim {
+                score += 1.6 * (near_lim + 1 - one_swap_dw) as f64 * 0.30;
+            }
+            score += w.knock_ballast * (low_dead_count.min(2) as f64);
         }
-        score += w.knock_ballast * (low_dead_count.min(2) as f64);
+    } else if dw <= 10 {
+        // Gin-only (Ace upcard Oklahoma): reward 9-card meld proximity (1-card away from Gin!)
+        if melded_count >= 9.0 {
+            score += 5.5;
+        }
     }
 
     score
@@ -531,7 +551,17 @@ pub fn fast_discard_danger(
     set_threat + run_threat + w.def_known_adj * known_threat + low_pen
 }
 
-/// Computes the score-aware and rules-aware knock deadwood threshold for rollout play.
+/// Legitimate continuation knock-policy family evaluated with outer-max across sampled worlds
+/// (zero per-world peeking! Replaces a single brittle rollout knock threshold).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContKnockPolicy {
+    Balanced,
+    GinHunt,
+    FastKnock,
+}
+
+/// Computes the empirically calibrated, score-aware, rules-aware knock deadwood threshold for rollout play.
+/// Replaces Tier 3's broken stage-12 gin-only cliff with smooth stage decay grounded in empirical knock curves.
 #[inline]
 pub fn dynamic_knock_limit_for_rules(
     stage: usize,
@@ -550,27 +580,30 @@ pub fn dynamic_knock_limit_for_rules(
     if arch == OppArchetype::AggressiveKnocker {
         return legal;
     }
-    let stg = stage as f64;
-    let mut limit = if stg <= w.knock_hold_stage {
-        10.0
-    } else {
-        (10.0 - w.knock_slope * (stg - w.knock_hold_stage)).max(w.knock_floor)
+    // Smooth empirical base curve instead of cliff at stage 12
+    let mut limit: f64 = match stage {
+        0..=4 => 10.0,
+        5..=8 => 8.0,
+        9..=11 => 6.0,
+        12..=15 => 5.0,
+        16..=20 => 4.0,
+        _ => 5.0, // near wall: solid low knock beats void
     };
 
-    // Tighten when opponent has picked up cards from discard pile (higher chance of low dw & undercut!)
+    // Tighten when opponent has picked up cards from discard pile (higher undercut risk)
     limit -= w.knock_opp_take_tighten * (opp_taken_count as f64);
 
     // Archetype flavor
     match arch {
-        OppArchetype::GinHunter => limit -= 3.0,
+        OppArchetype::GinHunter => limit -= 4.0,
         OppArchetype::DefensiveMaster => limit -= 1.5,
         _ => {}
     }
 
-    // Match score game theory scaled to target_score!
+    // Match score game theory scaled to target_score
     let target = target_score.max(20);
     if my_score >= target - 8 {
-        limit += 3.0; // Almost any knock wins the match!
+        limit += 4.0; // Almost any knock wins the match!
     } else if my_score >= target - 15 {
         limit += 1.5;
     } else if opp_score >= target - 18 && my_score < target - 32 {
@@ -578,6 +611,82 @@ pub fn dynamic_knock_limit_for_rules(
     }
 
     limit.round().clamp(0.0, legal as f64) as u8
+}
+
+/// Decides whether a rollout player knocks with post-discard 10-card hand `h10` (`dw`) under
+/// `ContKnockPolicy` + `OppArchetype`, respecting the empirical Gin-hunt zone (9 melded cards + low dw).
+#[inline]
+pub fn should_knock_rollout(
+    h10: u64,
+    dw: u8,
+    stage: usize,
+    stock_rem: usize,
+    my_score: i32,
+    opp_score: i32,
+    opp_taken_count: u32,
+    arch: OppArchetype,
+    policy: ContKnockPolicy,
+    w: &ApexWeights,
+    legal_knock_limit: u8,
+    target_score: i32,
+) -> bool {
+    if dw == 0 {
+        return true;
+    }
+    let legal = legal_knock_limit.min(10);
+    if dw > legal {
+        return false;
+    }
+    let target = target_score.max(20);
+    let match_closing = my_score >= target - 8;
+
+    match policy {
+        ContKnockPolicy::GinHunt => {
+            // Hunt Gin unless match-closing, final discard before void, or very early weak high-dw cashout
+            if match_closing {
+                return dw <= legal;
+            }
+            if stock_rem <= 2 {
+                return dw <= (5u8.saturating_sub(opp_taken_count as u8)).min(legal);
+            }
+            stage <= 3 && dw >= 7 && opp_taken_count == 0
+        }
+        ContKnockPolicy::FastKnock => {
+            let base: i32 = if stage <= 9 {
+                legal as i32
+            } else if stage <= 15 {
+                (legal as i32).min(7) - (opp_taken_count as i32)
+            } else {
+                (legal as i32).min(5) - (opp_taken_count as i32)
+            };
+            let adj = if match_closing { 3 } else { 0 };
+            dw <= (base + adj).clamp(0, legal as i32) as u8
+        }
+        ContKnockPolicy::Balanced => {
+            let k_lim = dynamic_knock_limit_for_rules(
+                stage,
+                my_score,
+                opp_score,
+                opp_taken_count,
+                arch,
+                w,
+                legal,
+                target,
+            );
+            if dw > k_lim {
+                return false;
+            }
+            // Empirical Gin-hunt zone (9 melded cards + single low deadwood card 1..=4):
+            // Strong players HOLD 9-meld Gin draws mid-game instead of cashing out small knocks!
+            if !match_closing && arch != OppArchetype::AggressiveKnocker && stock_rem > 4 && dw <= 4 && stage >= 4 && stage <= 16 {
+                let (_, dead_m) = deadwood_and_dead_mask(h10);
+                if dead_m.count_ones() <= 1 {
+                    return false;
+                }
+            }
+            true
+        }
+    }
 }
 
 /// Computes the score-aware knock deadwood threshold for Standard Gin (knock <= 10, target 100).
@@ -793,6 +902,165 @@ pub fn best_discard_11(
     (cards[best_i], dws[best_i], best_cost)
 }
 
+/// Returns the top `K` (up to 3) discards by heuristic cost for an 11-card hand `h11`,
+/// used by Stock Expectimax to compare multiple post-draw discards with neural value evaluation!
+/// Returns `(cards, dws, count)` sorted best-first.
+#[inline]
+pub fn best_discard_11_top_k(
+    h11: u64,
+    forbidden: i8,
+    seen_mask: u64,
+    opp_taken: u64,
+    opp_disc: u64,
+    opp_decl: u64,
+    stage: usize,
+    def_mult: f64,
+    w: &ApexWeights,
+    root_danger: Option<&[f64; 52]>,
+    knock_limit: u8,
+) -> ([u8; 3], [u8; 3], usize) {
+    let (all_dw, all_dead_mask) = deadwood_and_dead_mask(h11);
+    let live_mask = !seen_mask & ((1u64 << 52) - 1);
+    let stg = stage as f64;
+    let out_mult = (1.0 - w.out_fade * stg).max(0.10);
+    let dw_mult = w.dw_weight + w.dw_late_boost * stg;
+
+    let mut cards = [0u8; 11];
+    let mut dws = [0u8; 11];
+    let mut is_dead = [false; 11];
+    let mut n = 0usize;
+    let mut m = h11;
+    while m != 0 {
+        let c = m.trailing_zeros() as u8;
+        m &= m - 1;
+        let rem = h11 ^ (1u64 << c);
+        let dw = deadwood_mask(rem);
+        if dw == 0 && c as i8 != forbidden {
+            return ([c, 0, 0], [0, 0, 0], 1);
+        }
+        cards[n] = c;
+        dws[n] = dw;
+        is_dead[n] = (all_dead_mask & (1u64 << c)) != 0 || dw == all_dw.saturating_sub(card_pts(c));
+        n += 1;
+    }
+
+    let mut keep_val = [0.0f64; 11];
+    let mut conn_type = [0u8; 11];
+    let mut card_outs = [0.0f64; 11];
+    for i in 0..n {
+        if !is_dead[i] {
+            keep_val[i] += w.meld_card_bonus * 0.65;
+            continue;
+        }
+        let a = cards[i];
+        let ra = a % 13;
+        let sa = a / 13;
+        for j in (i + 1)..n {
+            if !is_dead[j] { continue; }
+            let b = cards[j];
+            let rb = b % 13;
+            let sb = b / 13;
+            if ra == rb {
+                let mut live = 0.0f64;
+                for os in 0..4u8 {
+                    if os != sa && os != sb && (live_mask & (1u64 << (os * 13 + ra))) != 0 {
+                        live += 1.0;
+                    }
+                }
+                if live > 0.0 {
+                    let v = w.pair_out * live * out_mult;
+                    keep_val[i] += v; keep_val[j] += v;
+                    conn_type[i] |= 1; conn_type[j] |= 1;
+                    card_outs[i] += live; card_outs[j] += live;
+                }
+            } else if sa == sb {
+                let diff = if rb > ra { rb - ra } else { ra - rb };
+                if diff == 1 {
+                    let lo = ra.min(rb);
+                    let hi = ra.max(rb);
+                    let base = sa * 13;
+                    let mut live = 0.0f64;
+                    if lo >= 1 && (live_mask & (1u64 << (base + lo - 1))) != 0 { live += 1.0; }
+                    if hi <= 11 && (live_mask & (1u64 << (base + hi + 1))) != 0 { live += 1.0; }
+                    if live > 0.0 {
+                        let v = w.adj_out * live * out_mult;
+                        keep_val[i] += v; keep_val[j] += v;
+                        conn_type[i] |= 2; conn_type[j] |= 2;
+                        card_outs[i] += live; card_outs[j] += live;
+                    }
+                } else if diff == 2 {
+                    let mid = (ra + rb) / 2;
+                    let base = sa * 13;
+                    if (live_mask & (1u64 << (base + mid))) != 0 {
+                        let v = w.gap_out * out_mult;
+                        keep_val[i] += v; keep_val[j] += v;
+                        conn_type[i] |= 2; conn_type[j] |= 2;
+                        card_outs[i] += 1.0; card_outs[j] += 1.0;
+                    }
+                }
+            }
+        }
+    }
+
+    let melded_mask = h11 & !all_dead_mask;
+    let stg_def = if stg >= w.def_start_stage { def_mult } else { def_mult * 0.22 };
+    let mut scored = [(f64::INFINITY, 0u8, 0u8); 11];
+    let mut sn = 0usize;
+
+    for i in 0..n {
+        let c = cards[i];
+        if c as i8 == forbidden { continue; }
+        let r = c % 13;
+        let s = c / 13;
+        let base = s * 13;
+        let pts = card_pts(c) as f64;
+        let mut kv = keep_val[i];
+        if is_dead[i] {
+            if conn_type[i] == 3 {
+                kv += w.triangle_bonus * card_outs[i].min(4.0) * out_mult;
+            } else if conn_type[i] == 0 && pts >= 8.0 {
+                kv -= w.high_isolated_pen * (pts - 6.0) * 0.25;
+            }
+            if melded_mask != 0 {
+                let mut mg_outs = 0.0f64;
+                if r >= 2 && (melded_mask & (1u64 << (base + r - 2))) != 0 && (live_mask & (1u64 << (base + r - 1))) != 0 {
+                    mg_outs += 1.0;
+                }
+                if r <= 10 && (melded_mask & (1u64 << (base + r + 2))) != 0 && (live_mask & (1u64 << (base + r + 1))) != 0 {
+                    mg_outs += 1.0;
+                }
+                kv += w.meld_gap_out * mg_outs * out_mult;
+            }
+            if stage <= 10 && (3..=8).contains(&r) {
+                kv += w.center_bonus * out_mult;
+            }
+            if knock_limit >= 1 && pts <= 3.0 && dws[i] <= knock_limit.saturating_add(10) {
+                kv += w.knock_ballast;
+            }
+        }
+        let fast_d = fast_discard_danger(c, seen_mask, opp_taken, opp_disc, opp_decl, stage, w);
+        let danger = if let Some(rd) = root_danger {
+            0.60 * fast_d + 0.40 * (rd[c as usize] * 4.5)
+        } else {
+            fast_d
+        };
+        let eff_def = if opp_taken != 0 && danger > 2.2 { def_mult } else { stg_def };
+        let cost = dw_mult * (dws[i] as f64) + kv + eff_def * danger * 0.35 - 0.001 * pts;
+        scored[sn] = (cost, c, dws[i]);
+        sn += 1;
+    }
+
+    scored[..sn].sort_unstable_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let k = sn.min(3);
+    let mut out_c = [0u8; 3];
+    let mut out_dw = [0u8; 3];
+    for idx in 0..k {
+        out_c[idx] = scored[idx].1;
+        out_dw[idx] = scored[idx].2;
+    }
+    (out_c, out_dw, k)
+}
+
 /// Superhuman fast policy used inside rollouts (both for our Apex continuation AND strong opponent archetypes).
 /// Optional `root_danger` injects our Bayesian root card-danger beliefs on early rollout plies!
 /// Zero heap allocations, ~250 nanoseconds per decision!
@@ -804,7 +1072,7 @@ pub fn apex_rollout_action(
     arch: OppArchetype,
     w: &ApexWeights,
 ) -> Action {
-    apex_rollout_action_with_belief(st, my_score, opp_score, arch, w, None)
+    apex_rollout_action_with_policy(st, my_score, opp_score, arch, ContKnockPolicy::Balanced, w, None)
 }
 
 #[inline]
@@ -813,6 +1081,19 @@ pub fn apex_rollout_action_with_belief(
     my_score: i32,
     opp_score: i32,
     arch: OppArchetype,
+    w: &ApexWeights,
+    root_danger: Option<&[f64; 52]>,
+) -> Action {
+    apex_rollout_action_with_policy(st, my_score, opp_score, arch, ContKnockPolicy::Balanced, w, root_danger)
+}
+
+#[inline]
+pub fn apex_rollout_action_with_policy(
+    st: &FastState,
+    my_score: i32,
+    opp_score: i32,
+    arch: OppArchetype,
+    policy: ContKnockPolicy,
     w: &ApexWeights,
     root_danger: Option<&[f64; 52]>,
 ) -> Action {
@@ -850,7 +1131,7 @@ pub fn apex_rollout_action_with_belief(
 
             if dw11 <= cur_dw {
                 let seen_after = seen_mask | (1u64 << top);
-                let (_, best_dw, _) = best_discard_11(
+                let (best_c, best_dw, _) = best_discard_11(
                     h11,
                     top as i8,
                     seen_after,
@@ -861,7 +1142,22 @@ pub fn apex_rollout_action_with_belief(
                     def_mult,
                     w,
                 );
-                if best_dw == 0 || best_dw <= k_limit {
+                if best_dw == 0
+                    || should_knock_rollout(
+                        h11 ^ (1u64 << best_c),
+                        best_dw,
+                        stage,
+                        st.stock_remaining(),
+                        my_score,
+                        opp_score,
+                        opp_taken.count_ones(),
+                        arch,
+                        policy,
+                        w,
+                        st.knock_limit,
+                        st.target_score,
+                    )
+                {
                     return Action::Take;
                 }
                 let drop = cur_dw as f64 - best_dw as f64;
@@ -870,8 +1166,9 @@ pub fn apex_rollout_action_with_belief(
                 }
             } else {
                 let top_pts = card_pts(top);
-                if top_pts <= 5 && cur_dw <= k_limit + 10 {
+                if st.knock_limit >= 1 && top_pts <= 5 && cur_dw <= k_limit + 10 {
                     let mut min_dw = 255u8;
+                    let mut min_c = 0u8;
                     let mut m = h_mask;
                     while m != 0 {
                         let c = m.trailing_zeros() as u8;
@@ -879,9 +1176,26 @@ pub fn apex_rollout_action_with_belief(
                         let d = deadwood_mask(h11 ^ (1u64 << c));
                         if d < min_dw {
                             min_dw = d;
+                            min_c = c;
                         }
                     }
-                    if min_dw == 0 || (min_dw <= k_limit && cur_dw > k_limit) {
+                    if min_dw == 0
+                        || (cur_dw > k_limit
+                            && should_knock_rollout(
+                                h11 ^ (1u64 << min_c),
+                                min_dw,
+                                stage,
+                                st.stock_remaining(),
+                                my_score,
+                                opp_score,
+                                opp_taken.count_ones(),
+                                arch,
+                                policy,
+                                w,
+                                st.knock_limit,
+                                st.target_score,
+                            ))
+                    {
                         return Action::Take;
                     }
                     if (cur_dw as f64 - min_dw as f64) >= w.take_nonmeld_bar {
@@ -897,9 +1211,8 @@ pub fn apex_rollout_action_with_belief(
             }
         }
         Phase::Disc => {
-            if let Some(rd) = root_danger {
-                // Use root Bayesian card danger blended with fast_discard_danger on near-root plies!
-                let (best_c, best_dw) = best_discard_11_with_belief(
+            let (best_c, best_dw) = if let Some(rd) = root_danger {
+                best_discard_11_with_belief(
                     h_mask,
                     st.taken,
                     seen_mask,
@@ -910,22 +1223,35 @@ pub fn apex_rollout_action_with_belief(
                     def_mult,
                     w,
                     rd,
+                )
+            } else {
+                let (c, d, _) = best_discard_11(
+                    h_mask,
+                    st.taken,
+                    seen_mask,
+                    opp_taken,
+                    opp_disc,
+                    opp_decl,
+                    stage,
+                    def_mult,
+                    w,
                 );
-                let knock = best_dw == 0 || best_dw <= k_limit;
-                return Action::Disc { c: best_c, knock };
-            }
-            let (best_c, best_dw, _) = best_discard_11(
-                h_mask,
-                st.taken,
-                seen_mask,
-                opp_taken,
-                opp_disc,
-                opp_decl,
+                (c, d)
+            };
+            let knock = should_knock_rollout(
+                h_mask ^ (1u64 << best_c),
+                best_dw,
                 stage,
-                def_mult,
+                st.stock_remaining(),
+                my_score,
+                opp_score,
+                opp_taken.count_ones(),
+                arch,
+                policy,
                 w,
+                st.knock_limit,
+                st.target_score,
             );
-            let knock = best_dw == 0 || best_dw <= k_limit;
             Action::Disc { c: best_c, knock }
         }
         Phase::Over => Action::Pass,

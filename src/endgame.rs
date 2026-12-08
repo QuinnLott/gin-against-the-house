@@ -7,7 +7,7 @@
 
 use crate::belief::{OppArchetype, World};
 use crate::cards::{analyze_mask, card_pts, deadwood_mask, melds3_mask};
-use crate::eval::{best_discard_11, ApexWeights, MatchEquity};
+use crate::eval::{best_discard_11, ApexWeights, ContKnockPolicy, MatchEquity};
 use crate::game::{settle_knock_fast, settle_masks, Action, FastState, Phase, PlayerView, ResultKind};
 
 /// Belief-consistent endgame policy for a player when `stock_remaining <= 6`.
@@ -142,6 +142,29 @@ pub fn eval_endgame_world(
     w: &ApexWeights,
     eq: &MatchEquity,
 ) -> (f64, f64, bool, bool) {
+    eval_endgame_world_with_policy(
+        v,
+        root_action,
+        followup,
+        knock_info,
+        ContKnockPolicy::Balanced,
+        world,
+        w,
+        eq,
+    )
+}
+
+#[inline]
+pub fn eval_endgame_world_with_policy(
+    v: &PlayerView,
+    root_action: Action,
+    followup: Option<Action>,
+    knock_info: Option<&(u8, Vec<crate::cards::Meld>)>,
+    cont_policy: ContKnockPolicy,
+    world: &World,
+    w: &ApexWeights,
+    eq: &MatchEquity,
+) -> (f64, f64, bool, bool) {
     // 1. Exact showdown if knocking now or (Take -> Knock)!
     if let Some((k_dw, k_melds)) = knock_info {
         let signed_pts = settle_knock_fast(*k_dw, k_melds, world.opp_mask);
@@ -170,12 +193,16 @@ pub fn eval_endgame_world(
     }
 
     let me = v.me;
+    let my_end_arch = match cont_policy {
+        ContKnockPolicy::GinHunt => OppArchetype::GinHunter,
+        ContKnockPolicy::FastKnock => OppArchetype::AggressiveKnocker,
+        ContKnockPolicy::Balanced => OppArchetype::BalancedExpert,
+    };
     let mut guard = 0;
     while st.phase != Phase::Over && guard < 40 {
         guard += 1;
         // On OUR final discard before wall (stock == 2), compare exact knock vs void!
         if st.turn == me && st.phase == Phase::Disc && st.stock_remaining() <= 2 {
-            // Find our best possible discard (lowest deadwood, never throwing st.taken)
             let h = st.hands[me as usize];
             let mut best_c = 0u8;
             let mut best_dw = 255u8;
@@ -196,15 +223,19 @@ pub fn eval_endgame_world(
                 st.apply(Action::Disc { c: best_c, knock: true });
                 break;
             }
-            // Decide knock vs guaranteed void using belief-consistent threshold (not peeking at opp!)
-            let k_lim = (if v.score[0] >= v.target_score - 8 {
-                8
-            } else if st.opp_taken_mask[(1 - me) as usize].count_ones() >= 2 {
-                4
-            } else {
-                6
-            })
-            .min(st.knock_limit);
+            let base_lim: i32 = match cont_policy {
+                ContKnockPolicy::GinHunt => 3,
+                ContKnockPolicy::FastKnock => 8,
+                ContKnockPolicy::Balanced => 6,
+            };
+            let opp_t = st.opp_taken_mask[(1 - me) as usize].count_ones() as i32;
+            let mut lim = base_lim - opp_t;
+            if v.score[0] >= v.target_score - 8 {
+                lim += 3;
+            } else if v.score[1] >= v.target_score - 12 && v.score[0] < v.target_score - 25 {
+                lim -= 2;
+            }
+            let k_lim = lim.clamp(0, st.knock_limit as i32) as u8;
             st.apply(Action::Disc {
                 c: best_c,
                 knock: best_dw <= k_lim,
@@ -212,7 +243,7 @@ pub fn eval_endgame_world(
             break;
         }
         let a = if st.turn == me {
-            endgame_policy_action(&st, v.score[0], v.score[1], OppArchetype::BalancedExpert, w)
+            endgame_policy_action(&st, v.score[0], v.score[1], my_end_arch, w)
         } else {
             endgame_policy_action(&st, v.score[1], v.score[0], world.archetype, w)
         };
