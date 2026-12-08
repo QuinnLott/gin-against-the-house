@@ -15,6 +15,7 @@ use gin_house::belief_net::{
     dw_to_bin, get_global_belief_ensemble, set_global_belief_ensemble, BELIEF_IN,
 };
 use gin_house::cards::{card_pts, deadwood_mask, melds3_mask, Rng};
+use gin_house::endgame::endgame_policy_action;
 use gin_house::eval::{apex_rollout_action, best_discard_11_top_k, ApexWeights};
 use gin_house::game::{Action, FastState, GameState, Phase, ResultKind};
 use gin_house::legacy_bot::{original_house_move, plus_policy_action};
@@ -25,8 +26,8 @@ use gin_house::seq_belief::{
     load_global_seq_belief_net, MAX_SEQ_LEN,
 };
 use gin_house::two_tower_value::{
-    extract_plan_features, extract_world_features, signed_pts_to_bin, DIRECT_DIM, PLAN_IN,
-    PTS_BINS, WORLD_IN,
+    extract_plan_features, extract_world_features, load_global_two_tower_net, signed_pts_to_bin,
+    DIRECT_DIM, PLAN_IN, PTS_BINS, WORLD_IN,
 };
 use gin_house::value_net::set_global_value_ensemble;
 
@@ -313,10 +314,10 @@ fn eval_candidate_crn_rollouts(
         let mut guard = 0;
         while st.phase != Phase::Over && guard < 180 {
             guard += 1;
-            let a = if st.turn == me {
-                apex_rollout_action(&st, v.score[0], v.score[1], OppArchetype::BalancedExpert, w)
+            let a = if st.stock_remaining() <= 6 {
+                endgame_policy_action(&st, 0, 0, OppArchetype::BalancedExpert, w)
             } else {
-                apex_rollout_action(&st, v.score[1], v.score[0], OppArchetype::BalancedExpert, w)
+                apex_rollout_action(&st, 0, 0, OppArchetype::BalancedExpert, w)
             };
             st.apply(a);
         }
@@ -427,9 +428,9 @@ fn generate_two_tower_value_data(
                             }
 
                             if cands.len() >= 2 {
-                                // Build K = 6 shared CRN stock permutations!
-                                let mut stock_perms: Vec<Vec<u8>> = Vec::with_capacity(6);
-                                for _ in 0..6 {
+                                // Build K = 8 shared CRN stock permutations!
+                                let mut stock_perms: Vec<Vec<u8>> = Vec::with_capacity(8);
+                                for _ in 0..8 {
                                     let mut sp = g.stock.clone();
                                     rng.shuffle(&mut sp);
                                     stock_perms.push(sp);
@@ -459,7 +460,7 @@ fn generate_two_tower_value_data(
                                     );
                                     let opp_dw = extract_world_features(
                                         opp_mask,
-                                        pm_after,
+                                        pile_mask,
                                         info.known_opp_mask,
                                         info.opp_disc_mask,
                                         info.opp_takes,
@@ -540,6 +541,10 @@ fn load_models() {
     let seq_p = dir.join("seq_belief_tier4.bin");
     if seq_p.exists() {
         let _ = load_global_seq_belief_net(&seq_p);
+    }
+    let tt_p = dir.join("two_tower_val_tier4.bin");
+    if tt_p.exists() {
+        let _ = load_global_two_tower_net(&tt_p);
     }
     let mut b = Vec::new();
     for name in ["belief_apex.bin", "belief_ensemble_2.bin"] {

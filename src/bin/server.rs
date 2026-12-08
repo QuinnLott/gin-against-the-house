@@ -22,6 +22,7 @@ use gin_house::legacy_bot::original_house_move;
 use gin_house::nn::Mlp;
 use gin_house::search::{search_best_move, SearchConfig};
 use gin_house::seq_belief::{get_global_seq_belief_net, load_global_seq_belief_net};
+use gin_house::two_tower_value::{get_global_two_tower_net, load_global_two_tower_net};
 use gin_house::value_net::{get_global_value_ensemble, set_global_value_ensemble};
 
 static REQ_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -413,17 +414,25 @@ fn handle_client(mut stream: TcpStream, public_dir: &Path) {
             let cores = thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
             let seq_b = get_global_seq_belief_net();
             let b_nets = get_global_belief_ensemble();
+            let tt_v = get_global_two_tower_net();
             let v_nets = get_global_value_ensemble();
             let has_belief = seq_b.is_some() || !b_nets.is_empty();
-            let has_value = !v_nets.is_empty();
+            let has_value = tt_v.is_some() || !v_nets.is_empty();
             let b_params: usize = if let Some(ref sb) = seq_b {
                 sb.param_count()
             } else {
                 b_nets.iter().map(|m| m.param_count()).sum()
             };
-            let v_params: usize = v_nets.iter().map(|m| m.param_count()).sum();
+            let v_params: usize = if let Some(ref tt) = tt_v {
+                tt.param_count()
+            } else {
+                v_nets.iter().map(|m| m.param_count()).sum()
+            };
             let b_count = if seq_b.is_some() { 1 } else { b_nets.len() };
-            let engine_name = if seq_b.is_some() && has_value {
+            let v_count = if tt_v.is_some() { 1 } else { v_nets.len() };
+            let engine_name = if seq_b.is_some() && tt_v.is_some() {
+                "Apex Tier-4 Causal SeqBelief + Two-Tower Grandmaster"
+            } else if seq_b.is_some() && has_value {
                 "Apex Tier-4 Causal Belief + ReBeL Grandmaster"
             } else if has_belief && has_value {
                 if b_nets.len() > 1 || v_nets.len() > 1 {
@@ -440,7 +449,7 @@ fn handle_client(mut stream: TcpStream, public_dir: &Path) {
                 ("neuralBelief", Json::Bool(has_belief)),
                 ("neuralValue", Json::Bool(has_value)),
                 ("beliefModels", Json::Num(b_count as f64)),
-                ("valueModels", Json::Num(v_nets.len() as f64)),
+                ("valueModels", Json::Num(v_count as f64)),
                 ("totalParams", Json::Num((b_params + v_params) as f64)),
                 ("cores", Json::Num(cores as f64)),
                 ("version", Json::Str("4.0.0".to_string())),
@@ -513,15 +522,21 @@ fn find_public_dir() -> PathBuf {
     PathBuf::from("public")
 }
 
+fn has_any_model(dir: &Path) -> bool {
+    dir.join("seq_belief_tier4.bin").exists()
+        || dir.join("two_tower_val_tier4.bin").exists()
+        || dir.join("belief_apex.bin").exists()
+}
+
 fn find_models_dir() -> PathBuf {
-    if Path::new("models/belief_apex.bin").exists() {
+    if has_any_model(Path::new("models")) {
         return PathBuf::from("models");
     }
     if let Ok(exe) = env::current_exe() {
         if let Some(dir) = exe.parent() {
             for ancestor in [dir, dir.parent().unwrap_or(dir), dir.parent().and_then(|p| p.parent()).unwrap_or(dir)] {
                 let cand = ancestor.join("models");
-                if cand.join("belief_apex.bin").exists() {
+                if has_any_model(&cand) {
                     return cand;
                 }
             }
@@ -587,17 +602,28 @@ fn main() {
             "analytical fallback (no models/belief_apex.bin)".to_string()
         }
     };
-    let value_nets = load_model_ensemble(
-        &models_dir,
-        &["value_apex.bin", "value_ensemble_2.bin", "value_ensemble_3.bin"],
-    );
-    let value_status = if !value_nets.is_empty() {
-        let params: usize = value_nets.iter().map(|m| m.param_count()).sum();
-        let cnt = value_nets.len();
-        set_global_value_ensemble(value_nets);
-        format!("LOADED ({} model{}, {} params)", cnt, if cnt > 1 { "s" } else { "" }, params)
+    let tt_v_path = models_dir.join("two_tower_val_tier4.bin");
+    let value_status = if tt_v_path.exists() {
+        match load_global_two_tower_net(&tt_v_path) {
+            Ok(tt) => format!("TwoTowerValueNet Tier 4 LOADED ({} params)", tt.param_count()),
+            Err(e) => {
+                eprintln!("Warning: failed to load {}: {}", tt_v_path.display(), e);
+                "failed".to_string()
+            }
+        }
     } else {
-        "rollout-only fallback (no models/value_apex.bin)".to_string()
+        let value_nets = load_model_ensemble(
+            &models_dir,
+            &["value_apex.bin", "value_ensemble_2.bin", "value_ensemble_3.bin"],
+        );
+        if !value_nets.is_empty() {
+            let params: usize = value_nets.iter().map(|m| m.param_count()).sum();
+            let cnt = value_nets.len();
+            set_global_value_ensemble(value_nets);
+            format!("LOADED ({} model{}, {} params)", cnt, if cnt > 1 { "s" } else { "" }, params)
+        } else {
+            "rollout-only fallback (no models/two_tower_val_tier4.bin or value_apex.bin)".to_string()
+        }
     };
 
     let public_dir = find_public_dir();
@@ -609,11 +635,11 @@ fn main() {
     });
 
     println!("=========================================================");
-    println!("  Gin Against the House — Tier 3 ReBeL + CFR+ Edition");
+    println!("  Gin Against the House — Tier 4 Neural ReBeL Edition");
     println!("  Localhost URL:  http://localhost:{}", port);
     println!("  Engine Cores:   {} CPU threads", cores);
     println!("  BeliefNet:      {}", belief_status);
-    println!("  ApexValueNet:   {}", value_status);
+    println!("  ValueNet:       {}", value_status);
     println!("  Serving From:   {}", public_dir.display());
     println!("=========================================================");
 

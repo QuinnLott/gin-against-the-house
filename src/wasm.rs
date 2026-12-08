@@ -10,11 +10,13 @@ use crate::belief_net::set_global_belief_ensemble;
 use crate::json::Json;
 use crate::nn::Mlp;
 use crate::seq_belief::{set_global_seq_belief_net, SeqBeliefNet};
+use crate::two_tower_value::{set_global_two_tower_net, TwoTowerValueNet};
 use crate::value_net::set_global_value_ensemble;
 
 static STAGED_BELIEF: Mutex<Vec<Arc<Mlp>>> = Mutex::new(Vec::new());
 static STAGED_SEQ_BELIEF: Mutex<Option<Arc<SeqBeliefNet>>> = Mutex::new(None);
 static STAGED_VALUE: Mutex<Vec<Arc<Mlp>>> = Mutex::new(Vec::new());
+static STAGED_TWO_TOWER: Mutex<Option<Arc<TwoTowerValueNet>>> = Mutex::new(None);
 
 /// Allocate `len` bytes in WASM linear memory so JS can write request/model bytes into it.
 #[no_mangle]
@@ -113,6 +115,25 @@ pub extern "C" fn wasm_set_seq_belief_model(ptr: *const u8, len: usize) -> i32 {
     }
 }
 
+/// Load one Phase 4C `TwoTowerValueNet` (`GINTW001`) binary blob. Returns parameter count or -1 on error.
+#[no_mangle]
+pub extern "C" fn wasm_set_two_tower_model(ptr: *const u8, len: usize) -> i32 {
+    if ptr.is_null() || len == 0 {
+        return -1;
+    }
+    let bytes = unsafe { slice::from_raw_parts(ptr, len) };
+    match TwoTowerValueNet::from_bytes(bytes) {
+        Ok(net) => {
+            let params = net.param_count() as i32;
+            if let Ok(mut guard) = STAGED_TWO_TOWER.lock() {
+                *guard = Some(Arc::new(net));
+            }
+            params
+        }
+        Err(_) => -1,
+    }
+}
+
 /// Commit all staged belief + value models into the active global Tier 4 engine.
 /// Returns total active parameter count.
 #[no_mangle]
@@ -125,6 +146,10 @@ pub extern "C" fn wasm_commit_models() -> i32 {
         .lock()
         .map(|mut g| std::mem::take(&mut *g))
         .unwrap_or_default();
+    let tt = STAGED_TWO_TOWER
+        .lock()
+        .ok()
+        .and_then(|mut g| g.take());
     let v = STAGED_VALUE
         .lock()
         .map(|mut g| std::mem::take(&mut *g))
@@ -134,13 +159,20 @@ pub extern "C" fn wasm_commit_models() -> i32 {
     } else {
         b.iter().map(|m| m.param_count()).sum()
     };
-    let total: usize = b_params + v.iter().map(|m| m.param_count()).sum::<usize>();
+    let v_params: usize = if let Some(ref ttn) = tt {
+        ttn.param_count()
+    } else {
+        v.iter().map(|m| m.param_count()).sum()
+    };
+    let total: usize = b_params + v_params;
     if let Some(sbn) = sb {
         set_global_seq_belief_net(Some(sbn));
     } else if !b.is_empty() {
         set_global_belief_ensemble(b);
     }
-    if !v.is_empty() {
+    if let Some(ttn) = tt {
+        set_global_two_tower_net(Some(ttn));
+    } else if !v.is_empty() {
         set_global_value_ensemble(v);
     }
     total as i32

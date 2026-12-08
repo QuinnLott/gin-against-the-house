@@ -56,6 +56,11 @@ use crate::eval::{
 use crate::game::{settle_knock_fast, Action, FastState, LogKind, Phase, PlayerView, ResultKind};
 use crate::nn::{sigmoid, Mlp};
 use crate::seq_belief::{get_global_seq_belief_net, SeqBeliefNet};
+use crate::two_tower_value::{
+    build_match_equity_lut, extract_plan_features, extract_world_features,
+    get_global_two_tower_net, EncodedPlan, EncodedWorld, TwoTowerValueNet, PLAN_IN, PTS_BINS,
+    WORLD_IN,
+};
 use crate::value_net::{
     extract_value_features, forward_batch_value_ensemble, get_global_value_ensemble,
     SecondOrderInfo, VALUE_IN, VALUE_OUT,
@@ -88,6 +93,10 @@ pub struct SearchConfig {
     pub value_ensemble_override: Option<Vec<Arc<Mlp>>>,
     /// Optional Phase 4B Causal Sequence BeliefNet override.
     pub seq_belief_override: Option<Arc<SeqBeliefNet>>,
+    /// Optional Phase 4C World-Conditional Two-Tower `ValueNet` override.
+    pub two_tower_override: Option<Arc<TwoTowerValueNet>>,
+    /// Blend weight on Phase 4C `TwoTowerValueNet` vs full rollout (`0.0` = off, `0.70` = hybrid, `1.0` = pure leaf!).
+    pub two_tower_blend: f64,
     pub weights: ApexWeights,
 }
 
@@ -115,6 +124,8 @@ impl SearchConfig {
             belief_ensemble_override: None,
             value_ensemble_override: None,
             seq_belief_override: None,
+            two_tower_override: None,
+            two_tower_blend: 0.70,
             weights: ApexWeights::default(),
         }
     }
@@ -143,6 +154,8 @@ impl SearchConfig {
             belief_ensemble_override: None,
             value_ensemble_override: None,
             seq_belief_override: None,
+            two_tower_override: None,
+            two_tower_blend: 0.70,
             weights: ApexWeights::default(),
         }
     }
@@ -170,6 +183,8 @@ impl SearchConfig {
             belief_ensemble_override: None,
             value_ensemble_override: None,
             seq_belief_override: None,
+            two_tower_override: None,
+            two_tower_blend: 0.70,
             weights: ApexWeights::default(),
         }
     }
@@ -197,6 +212,8 @@ impl SearchConfig {
             belief_ensemble_override: None,
             value_ensemble_override: None,
             seq_belief_override: None,
+            two_tower_override: None,
+            two_tower_blend: 0.70,
             weights: ApexWeights::default(),
         }
     }
@@ -224,6 +241,8 @@ impl SearchConfig {
             belief_ensemble_override: None,
             value_ensemble_override: None,
             seq_belief_override: None,
+            two_tower_override: None,
+            two_tower_blend: 0.70,
             weights: ApexWeights::default(),
         }
     }
@@ -251,6 +270,8 @@ impl SearchConfig {
             belief_ensemble_override: None,
             value_ensemble_override: None,
             seq_belief_override: None,
+            two_tower_override: None,
+            two_tower_blend: 0.70,
             weights: ApexWeights::default(),
         }
     }
@@ -278,6 +299,8 @@ impl SearchConfig {
             belief_ensemble_override: None,
             value_ensemble_override: None,
             seq_belief_override: None,
+            two_tower_override: None,
+            two_tower_blend: 0.70,
             weights: ApexWeights::default(),
         }
     }
@@ -289,6 +312,7 @@ impl SearchConfig {
             use_cfr: false,
             use_endgame: false,
             neural_value_blend: 0.0,
+            two_tower_blend: 0.0,
             rn_exponent: 0.0,
             ..Self::tournament()
         }
@@ -329,14 +353,24 @@ struct Plan {
 }
 
 #[derive(Clone)]
+struct StockCardOption {
+    knock_info: Option<(u8, Vec<crate::cards::Meld>)>,
+    encoded_plan: Option<EncodedPlan>,
+}
+
+#[derive(Clone)]
 struct PlanPrepared {
     plan: Plan,
     knock_info: Option<(u8, Vec<crate::cards::Meld>)>,
-    /// Optional neural Public-Belief evaluation of the resulting 10-card state (for non-knock plans!)
+    /// Optional legacy neural Public-Belief evaluation of the resulting 10-card state
     neural_pbs_wp: Option<f64>,
     neural_pbs_pts: Option<f64>,
     /// Stock Expectimax cache: for `Action::Stock`, neural-selected optimal 1st-ply discard for each drawn card `0..52` (-1 if none).
     stock_best_disc: Option<[i8; 52]>,
+    /// Phase 4C World-Conditional `TwoTowerValueNet` pre-encoded plan (`PlanTower` run ONCE per move!).
+    encoded_plan: Option<EncodedPlan>,
+    /// Phase 4C `TwoTowerValueNet` Stock Expectimax options indexed by drawn stock card `0..52`.
+    stock_tt: Option<Arc<Vec<Vec<StockCardOption>>>>,
 }
 
 /// Extracts our own Second-Order Belief exposure from the public log (`my_known_taken`, `my_recent_discs`).
@@ -508,6 +542,8 @@ fn prepare_plans(
     profile: &MatchOpponentProfile,
     plans: &[Plan],
     value_nets: &[Arc<Mlp>],
+    two_tower: Option<&TwoTowerValueNet>,
+    two_tower_blend: f64,
     w: &ApexWeights,
     match_equity: bool,
 ) -> Vec<PlanPrepared> {
@@ -517,7 +553,8 @@ fn prepare_plans(
         pile_mask |= 1u64 << c;
     }
 
-    let has_vnet = !value_nets.is_empty() && v.stock_count > 6;
+    let use_tt = two_tower.is_some() && two_tower_blend > 0.0 && v.stock_count > 6;
+    let has_vnet = !use_tt && !value_nets.is_empty() && v.stock_count > 6;
 
     // 1. Stock Expectimax (Audit #7): for EVERY unseen card `sc` in Phase::Draw,
     // evaluate top-3 post-draw discards in ONE batched AMX GEMM and take MAX over discards
@@ -734,6 +771,8 @@ fn prepare_plans(
             neural_pbs_wp,
             neural_pbs_pts,
             stock_best_disc,
+            encoded_plan: None,
+            stock_tt: None,
         });
     }
 
@@ -744,6 +783,163 @@ fn prepare_plans(
             let row = &out[bi * VALUE_OUT..(bi + 1) * VALUE_OUT];
             out_plans[pi].neural_pbs_wp = Some((sigmoid(row[0]) as f64).clamp(0.001, 0.999));
             out_plans[pi].neural_pbs_pts = Some((row[1] as f64 * 40.0).clamp(-90.0, 90.0));
+        }
+    }
+
+    // 3. Phase 4C World-Conditional `TwoTowerValueNet` Plan Encoding (ONE batched AMX/SIMD GEMM!)
+    if use_tt {
+        let tt = two_tower.unwrap();
+        let mut tt_plan_indices: Vec<usize> = Vec::with_capacity(out_plans.len());
+        let mut tt_batch_x: Vec<f32> = Vec::new();
+        let mut tt_meta: Vec<(u8, Option<u8>)> = Vec::new();
+        let mut pbuf = [0.0f32; PLAN_IN];
+
+        for (pi, pp) in out_plans.iter().enumerate() {
+            if pp.knock_info.is_some() {
+                continue;
+            }
+            match (pp.plan.root_action, pp.plan.followup) {
+                (Action::Disc { c, knock: false }, None) => {
+                    let h10 = v.hand_mask ^ (1u64 << c);
+                    let mut s2 = base_s2;
+                    s2.my_known_taken_mask &= !(1u64 << c);
+                    s2.just_discarded = Some(c);
+                    let dw = extract_plan_features(
+                        h10,
+                        pile_mask | (1u64 << c),
+                        info.stage,
+                        v.stock_count,
+                        v.knock_limit,
+                        &s2,
+                        &mut pbuf,
+                    );
+                    tt_plan_indices.push(pi);
+                    tt_batch_x.extend_from_slice(&pbuf);
+                    tt_meta.push((dw, Some(c)));
+                }
+                (Action::Take, Some(Action::Disc { c, knock: false })) => {
+                    let top = v.top_pile();
+                    let h10 = (v.hand_mask | (1u64 << top)) ^ (1u64 << c);
+                    let mut s2 = base_s2;
+                    s2.my_known_taken_mask |= 1u64 << top;
+                    s2.my_known_taken_mask &= !(1u64 << c);
+                    s2.my_takes_count += 1;
+                    s2.just_discarded = Some(c);
+                    let dw = extract_plan_features(
+                        h10,
+                        (pile_mask & !(1u64 << top)) | (1u64 << c),
+                        info.stage,
+                        v.stock_count,
+                        v.knock_limit,
+                        &s2,
+                        &mut pbuf,
+                    );
+                    tt_plan_indices.push(pi);
+                    tt_batch_x.extend_from_slice(&pbuf);
+                    tt_meta.push((dw, Some(c)));
+                }
+                _ => {}
+            }
+        }
+
+        if !tt_plan_indices.is_empty() {
+            let encoded = tt.encode_plans(&tt_batch_x, &tt_meta);
+            for (ei, &pi) in tt_plan_indices.iter().enumerate() {
+                out_plans[pi].encoded_plan = Some(encoded[ei].clone());
+            }
+        }
+
+        // Phase 4C World-Conditional Stock Expectimax: pre-encode top-3 post-draw discards (plus legal knocks/Gin!)
+        // for EVERY unseen stock card ONCE per move!
+        if v.phase == Phase::Draw && !info.unseen.is_empty() {
+            let def_mult = w.def_base + w.def_stage_slope * info.stage as f64;
+            let k_lim = v.knock_limit.min(10);
+            let mut stock_opts: Vec<Vec<StockCardOption>> = vec![Vec::new(); 52];
+            let mut s_batch_x: Vec<f32> = Vec::with_capacity(info.unseen.len() * 3 * PLAN_IN);
+            let mut s_meta: Vec<(u8, Option<u8>)> = Vec::with_capacity(info.unseen.len() * 3);
+            let mut s_map: Vec<(usize, usize)> = Vec::with_capacity(info.unseen.len() * 3);
+
+            for &sc in &info.unseen {
+                let h11 = v.hand_mask | (1u64 << sc);
+                let seen_after = info.seen_mask | (1u64 << sc);
+                let (top_c, top_dw, k) = best_discard_11_top_k(
+                    h11,
+                    -1,
+                    seen_after,
+                    info.known_opp_mask,
+                    info.opp_disc_mask,
+                    info.opp_decl_mask,
+                    info.stage + 1,
+                    def_mult,
+                    w,
+                    Some(&info.card_danger),
+                    v.knock_limit,
+                );
+                let sc_u = sc as usize;
+                let mut added_gin = false;
+                for j in 0..k {
+                    let dc = top_c[j];
+                    let dw = top_dw[j];
+                    let h10 = h11 ^ (1u64 << dc);
+                    if dw == 0 {
+                        let an = analyze_mask(h10);
+                        stock_opts[sc_u].clear();
+                        stock_opts[sc_u].push(StockCardOption {
+                            knock_info: Some((0, an.melds)),
+                            encoded_plan: None,
+                        });
+                        added_gin = true;
+                        break;
+                    }
+                    if dw <= k_lim && j == 0 {
+                        let an = analyze_mask(h10);
+                        stock_opts[sc_u].push(StockCardOption {
+                            knock_info: Some((an.dw, an.melds)),
+                            encoded_plan: None,
+                        });
+                    }
+                }
+                if added_gin {
+                    continue;
+                }
+                for j in 0..k {
+                    let dc = top_c[j];
+                    let h10 = h11 ^ (1u64 << dc);
+                    let mut s2 = base_s2;
+                    s2.my_known_taken_mask &= !(1u64 << dc);
+                    s2.just_discarded = Some(dc);
+                    let dw = extract_plan_features(
+                        h10,
+                        pile_mask | (1u64 << dc),
+                        info.stage + 1,
+                        v.stock_count.saturating_sub(1),
+                        v.knock_limit,
+                        &s2,
+                        &mut pbuf,
+                    );
+                    let opt_idx = stock_opts[sc_u].len();
+                    stock_opts[sc_u].push(StockCardOption {
+                        knock_info: None,
+                        encoded_plan: None,
+                    });
+                    s_batch_x.extend_from_slice(&pbuf);
+                    s_meta.push((dw, Some(dc)));
+                    s_map.push((sc_u, opt_idx));
+                }
+            }
+
+            if !s_map.is_empty() {
+                let enc_stock = tt.encode_plans(&s_batch_x, &s_meta);
+                for (ei, &(sc_u, opt_idx)) in s_map.iter().enumerate() {
+                    stock_opts[sc_u][opt_idx].encoded_plan = Some(enc_stock[ei].clone());
+                }
+            }
+            let shared_stt = Arc::new(stock_opts);
+            for pp in &mut out_plans {
+                if pp.plan.root_action == Action::Stock && pp.knock_info.is_none() {
+                    pp.stock_tt = Some(shared_stt.clone());
+                }
+            }
         }
     }
 
@@ -1054,6 +1250,108 @@ fn plan_objective(wp: f64, pts: f64, match_equity: bool) -> f64 {
     }
 }
 
+#[inline]
+fn eval_plan_on_world_tt(
+    v: &PlayerView,
+    info: &PublicInfo,
+    cand: &PlanPrepared,
+    world: &World,
+    enc_world: Option<&EncodedWorld>,
+    two_tower: Option<&TwoTowerValueNet>,
+    eq_lut: Option<&[f64; PTS_BINS]>,
+    cfg: &SearchConfig,
+    eq: &MatchEquity,
+) -> (f64, f64, f64, f64) {
+    // 1. Exact wall endgame (`stock <= 6`) or exact knock showdown (`knock_info.is_some()`):
+    if (cfg.use_endgame && v.stock_count <= 6) || cand.knock_info.is_some() {
+        let (wp, pts, uc, gin) = eval_plan_on_world(v, info, cand, world, cfg, eq);
+        return (wp, pts, if uc { 1.0 } else { 0.0 }, if gin { 1.0 } else { 0.0 });
+    }
+
+    let alpha = cfg.two_tower_blend.clamp(0.0, 1.0);
+    if alpha > 0.0 {
+        if let (Some(tt), Some(ew), Some(lut)) = (two_tower, enc_world, eq_lut) {
+            if let Some(ref ep) = cand.encoded_plan {
+                let (tt_wp, tt_pts, tt_gin) = tt.eval_pair(ep, ew, v.knock_limit, lut);
+                if alpha >= 0.999 {
+                    return (tt_wp, tt_pts, 0.0, tt_gin);
+                }
+                let (r_wp, r_pts, r_uc, r_gin) = eval_plan_on_world(v, info, cand, world, cfg, eq);
+                let g = if r_gin { 1.0 } else { 0.0 };
+                let u = if r_uc { 1.0 } else { 0.0 };
+                return (
+                    alpha * tt_wp + (1.0 - alpha) * r_wp,
+                    alpha * tt_pts + (1.0 - alpha) * r_pts,
+                    u,
+                    alpha * tt_gin + (1.0 - alpha) * g,
+                );
+            }
+            if let Some(ref stt) = cand.stock_tt {
+                if world.stock_len > 0 {
+                    let sc = world.stock[0] as usize;
+                    let opts = &stt[sc];
+                    if !opts.is_empty() {
+                        let mut best_obj = f64::NEG_INFINITY;
+                        let mut tt_wp = 0.5;
+                        let mut tt_pts = 0.0;
+                        let mut tt_uc = 0.0;
+                        let mut tt_gin = 0.0;
+                        for opt in opts {
+                            let (owp, opts_v, ouc, ogin) = if let Some((k_dw, ref k_melds)) = opt.knock_info {
+                                let signed_pts = settle_knock_fast(k_dw, k_melds, world.opp_mask);
+                                let wp = eq.signed_points_equity_to_target(
+                                    v.score[0],
+                                    v.score[1],
+                                    v.target_score,
+                                    v.dealer,
+                                    v.me,
+                                    signed_pts,
+                                );
+                                let is_gin = k_dw == 0;
+                                let is_uc = !is_gin && signed_pts < 0;
+                                (
+                                    wp,
+                                    signed_pts as f64,
+                                    if is_uc { 1.0 } else { 0.0 },
+                                    if is_gin { 1.0 } else { 0.0 },
+                                )
+                            } else if let Some(ref ep) = opt.encoded_plan {
+                                let (w, p, g) = tt.eval_pair(ep, ew, v.knock_limit, lut);
+                                (w, p, 0.0, g)
+                            } else {
+                                continue;
+                            };
+                            let obj = plan_objective(owp, opts_v, cfg.match_equity);
+                            if obj > best_obj {
+                                best_obj = obj;
+                                tt_wp = owp;
+                                tt_pts = opts_v;
+                                tt_uc = ouc;
+                                tt_gin = ogin;
+                            }
+                        }
+                        if alpha >= 0.999 {
+                            return (tt_wp, tt_pts, tt_uc, tt_gin);
+                        }
+                        let (r_wp, r_pts, r_uc, r_gin) = eval_plan_on_world(v, info, cand, world, cfg, eq);
+                        let g = if r_gin { 1.0 } else { 0.0 };
+                        let u = if r_uc { 1.0 } else { 0.0 };
+                        return (
+                            alpha * tt_wp + (1.0 - alpha) * r_wp,
+                            alpha * tt_pts + (1.0 - alpha) * r_pts,
+                            alpha * tt_uc + (1.0 - alpha) * u,
+                            alpha * tt_gin + (1.0 - alpha) * g,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    let (wp, pts, uc, gin) = eval_plan_on_world(v, info, cand, world, cfg, eq);
+    (wp, pts, if uc { 1.0 } else { 0.0 }, if gin { 1.0 } else { 0.0 })
+}
+
 fn eval_batch(
     v: &PlayerView,
     info: &PublicInfo,
@@ -1061,6 +1359,7 @@ fn eval_batch(
     n_worlds: usize,
     base_seed: u64,
     cfg: &SearchConfig,
+    two_tower: Option<&TwoTowerValueNet>,
 ) -> BatchAccum {
     let eq = MatchEquity::global();
     let m = cands.len();
@@ -1077,6 +1376,23 @@ fn eval_batch(
 
     let stratify_stock = matches!(v.phase, Phase::Draw | Phase::First) || v.stock_count <= 6;
     let legal_knock = v.knock_limit.min(10);
+    let use_tt = two_tower.is_some() && cfg.two_tower_blend > 0.0 && v.stock_count > 6;
+    let eq_lut = if use_tt {
+        Some(build_match_equity_lut(
+            v.score[0],
+            v.score[1],
+            v.target_score,
+            v.dealer,
+            v.me,
+            eq,
+        ))
+    } else {
+        None
+    };
+    let mut pile_mask = 0u64;
+    for &c in &v.pile {
+        pile_mask |= 1u64 << c;
+    }
 
     // Phase 4B Late-Game Exact Opponent-Hand Enumeration (`stock <= 4`, `C(unseen, stock) <= 1001`)!
     // Evaluates EVERY legal opponent hand with exact Boltzmann weights (zero Monte Carlo noise!).
@@ -1135,7 +1451,34 @@ fn eval_batch(
         // Audits #1 & #7: Metropolis Swap-Chain MCMC targeting BeliefNet hold_prob + true stock stratification!
         let worlds = sample_worlds_mcmc(info, count, start_w_idx, stratify_stock, &mut rng);
 
-        for world in &worlds {
+        // Phase 4C: Batch-encode ALL opponent worlds in this chunk ONCE via WorldTower AMX/SIMD GEMM!
+        let encoded_worlds: Vec<EncodedWorld> = if use_tt {
+            let tt = two_tower.unwrap();
+            let mut w_feats = vec![0.0f32; worlds.len() * WORLD_IN];
+            let mut w_meta = Vec::with_capacity(worlds.len());
+            let mut wbuf = [0.0f32; WORLD_IN];
+            for (wi, w) in worlds.iter().enumerate() {
+                let dw = extract_world_features(
+                    w.opp_mask,
+                    pile_mask,
+                    info.known_opp_mask,
+                    info.opp_disc_mask,
+                    info.opp_takes,
+                    info.stage,
+                    v.stock_count,
+                    v.knock_limit,
+                    &mut wbuf,
+                );
+                w_feats[wi * WORLD_IN..(wi + 1) * WORLD_IN].copy_from_slice(&wbuf);
+                w_meta.push((w.opp_mask, dw));
+            }
+            tt.encode_worlds(&w_feats, &w_meta)
+        } else {
+            Vec::new()
+        };
+
+        for (wi, world) in worlds.iter().enumerate() {
+            let ew_opt = if use_tt { Some(&encoded_worlds[wi]) } else { None };
             let ww = world.weight;
             let reg = world.archetype as usize;
             let dbin = dw_to_bin(world.opp_dw);
@@ -1150,7 +1493,17 @@ fn eval_batch(
                 acc.bin_opp_knock[dbin] += ww;
             }
 
-            let (wp0, pts0, uc0, gin0) = eval_plan_on_world(v, info, &cands[0], world, cfg, eq);
+            let (wp0, pts0, uc0, gin0) = eval_plan_on_world_tt(
+                v,
+                info,
+                &cands[0],
+                world,
+                ew_opt,
+                two_tower,
+                eq_lut.as_ref(),
+                cfg,
+                eq,
+            );
             let obj0 = plan_objective(wp0, pts0, cfg.match_equity);
             acc.sum_wp[0] += ww * wp0;
             acc.sum_pts[0] += ww * pts0;
@@ -1158,17 +1511,23 @@ fn eval_batch(
             acc.regime_wp[0][reg] += ww * wp0;
             acc.bin_wp[0][dbin] += ww * wp0;
             acc.bin_pts[0][dbin] += ww * pts0;
-            if uc0 {
-                acc.sum_uc[0] += ww;
-                acc.bin_uc[0][dbin] += ww;
-            }
-            if gin0 {
-                acc.sum_gin[0] += ww;
-                acc.bin_gin[0][dbin] += ww;
-            }
+            acc.sum_uc[0] += ww * uc0;
+            acc.bin_uc[0][dbin] += ww * uc0;
+            acc.sum_gin[0] += ww * gin0;
+            acc.bin_gin[0][dbin] += ww * gin0;
 
             for i in 1..m {
-                let (wp, pts, uc, gin) = eval_plan_on_world(v, info, &cands[i], world, cfg, eq);
+                let (wp, pts, uc, gin) = eval_plan_on_world_tt(
+                    v,
+                    info,
+                    &cands[i],
+                    world,
+                    ew_opt,
+                    two_tower,
+                    eq_lut.as_ref(),
+                    cfg,
+                    eq,
+                );
                 let obj = plan_objective(wp, pts, cfg.match_equity);
                 let d = ww * (obj - obj0);
                 acc.sum_wp[i] += ww * wp;
@@ -1177,14 +1536,10 @@ fn eval_batch(
                 acc.regime_wp[i][reg] += ww * wp;
                 acc.bin_wp[i][dbin] += ww * wp;
                 acc.bin_pts[i][dbin] += ww * pts;
-                if uc {
-                    acc.sum_uc[i] += ww;
-                    acc.bin_uc[i][dbin] += ww;
-                }
-                if gin {
-                    acc.sum_gin[i] += ww;
-                    acc.bin_gin[i][dbin] += ww;
-                }
+                acc.sum_uc[i] += ww * uc;
+                acc.bin_uc[i][dbin] += ww * uc;
+                acc.sum_gin[i] += ww * gin;
+                acc.bin_gin[i][dbin] += ww * gin;
                 acc.diff_s1[i] += d;
                 acc.diff_s2[i] += d * d;
             }
@@ -1252,6 +1607,19 @@ fn resolve_belief_nets(cfg: &SearchConfig) -> Vec<Arc<Mlp>> {
     get_global_belief_ensemble()
 }
 
+fn resolve_two_tower_net(cfg: &SearchConfig) -> Option<Arc<TwoTowerValueNet>> {
+    if !cfg.use_neural || cfg.two_tower_blend <= 0.0 {
+        return None;
+    }
+    if cfg.value_ensemble_override.is_some() || cfg.value_net_override.is_some() {
+        return cfg.two_tower_override.clone();
+    }
+    if let Some(ref ov) = cfg.two_tower_override {
+        return Some(ov.clone());
+    }
+    get_global_two_tower_net()
+}
+
 fn resolve_value_nets(cfg: &SearchConfig) -> Vec<Arc<Mlp>> {
     if !cfg.use_neural {
         return Vec::new();
@@ -1315,8 +1683,16 @@ pub fn search_best_move(
     } else {
         resolve_belief_nets(cfg)
     };
-    let value_nets = resolve_value_nets(cfg);
-    let neural_active = seq_belief_net.is_some() || !belief_nets.is_empty() || !value_nets.is_empty();
+    let two_tower_net = resolve_two_tower_net(cfg);
+    let value_nets = if two_tower_net.is_some() {
+        Vec::new()
+    } else {
+        resolve_value_nets(cfg)
+    };
+    let neural_active = seq_belief_net.is_some()
+        || !belief_nets.is_empty()
+        || two_tower_net.is_some()
+        || !value_nets.is_empty();
 
     if all_plans.is_empty() {
         return SearchResult {
@@ -1406,24 +1782,38 @@ pub fn search_best_move(
     };
     let mut total_worlds = 0usize;
 
-    // Prepare ALL candidate plans ONCE using batched AMX ApexValueNet inference (including Stock Expectimax)!
-    let all_prepped = prepare_plans(v, &info, profile, &all_plans, &value_nets, &cfg.weights, cfg.match_equity);
+    // Prepare ALL candidate plans ONCE using batched AMX TwoTowerValueNet (or legacy ApexValueNet) inference!
+    let all_prepped = prepare_plans(
+        v,
+        &info,
+        profile,
+        &all_plans,
+        &value_nets,
+        two_tower_net.as_deref(),
+        cfg.two_tower_blend,
+        &cfg.weights,
+        cfg.match_equity,
+    );
 
-    // Under Oklahoma low-knock hands, let exact Oklahoma rollouts carry proportionally more weight
-    // while retaining ApexValueNet's hand-shape & second-order ranking.
-    let eff_value_blend =
-        cfg.neural_value_blend * (0.45 + 0.55 * (v.knock_limit.min(10) as f64 / 10.0));
+    // Disable legacy mean-centered ApexValueNet blend whenever Phase 4C TwoTowerValueNet is active!
+    let eff_value_blend = if two_tower_net.is_some() && cfg.two_tower_blend > 0.0 && v.stock_count > 6 {
+        0.0
+    } else {
+        cfg.neural_value_blend * (0.45 + 0.55 * (v.knock_limit.min(10) as f64 / 10.0))
+    };
 
     let legal_knock = v.knock_limit.min(10);
     let is_draw_phase = matches!(v.phase, Phase::Draw | Phase::First);
-    let prepped: Vec<PlanPrepared> = if (!is_draw_phase && cfg.eval_all_candidates)
+    let exact_endgame_one_pass = cfg.use_endgame && v.stock_count <= 4;
+    let prepped: Vec<PlanPrepared> = if exact_endgame_one_pass
+        || (!is_draw_phase && cfg.eval_all_candidates)
         || all_prepped.len() <= cfg.keep_top
         || (cfg.stage1_worlds == 0 && !is_draw_phase)
     {
         all_prepped
     } else {
         let s1_worlds = if cfg.stage1_worlds == 0 { 360 } else { cfg.stage1_worlds };
-        let b1 = eval_batch(v, &info, &all_prepped, s1_worlds, seed, cfg);
+        let b1 = eval_batch(v, &info, &all_prepped, s1_worlds, seed, cfg, two_tower_net.as_deref());
         total_worlds += b1.n_worlds;
 
         let (mut s1_wp, mut s1_pts, _, _, _, _) =
@@ -1492,6 +1882,7 @@ pub fn search_best_move(
         cfg.stage2_worlds,
         seed.wrapping_add(0x517cc1b727220a95),
         cfg,
+        two_tower_net.as_deref(),
     );
     total_worlds += accum.n_worlds;
 
@@ -1552,6 +1943,7 @@ pub fn search_best_move(
             cfg.extra_batch_worlds,
             seed.wrapping_add(((extra as u64) + 2).wrapping_mul(0x94d049bb133111eb)),
             cfg,
+            two_tower_net.as_deref(),
         );
         total_worlds += more.n_worlds;
         accum.merge(&more);
