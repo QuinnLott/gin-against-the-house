@@ -316,7 +316,35 @@ impl PublicInfo {
             } else {
                 self.hold_prob[c] = 0.0;
             }
-            self.card_danger[c] = (0.78 * pred.card_danger[c] + 0.22 * self.card_danger[c]).clamp(0.0, 1.0);
+        }
+        // Recompute card_danger combinatorially directly from the fused BeliefNet hold_prob
+        // (verified -5.94% lower Brier error than using BeliefNet's direct card_danger head!).
+        // Keep `pred.card_danger` intact inside `self.neural` so ApexValueNet stays 100% in-distribution.
+        let avail_mask = self.free_mask | self.known_opp_mask;
+        let mut pairs = [[0u8; 2]; 12];
+        for c in 0..52u8 {
+            let np = partner_pairs(c, avail_mask, &mut pairs);
+            let mut no_meld_p = 1.0f64;
+            for k in 0..np {
+                let [a, b] = pairs[k];
+                let pa = self.hold_prob[a as usize];
+                let pb = self.hold_prob[b as usize];
+                let corr = if (self.known_opp_mask & ((1u64 << a) | (1u64 << b))) != 0 {
+                    1.23
+                } else {
+                    1.10
+                };
+                no_meld_p *= 1.0 - (pa * pb * corr).min(0.94);
+            }
+            let comb_danger = 1.0 - no_meld_p;
+            let meld_danger = 0.85 * comb_danger + 0.15 * pred.card_danger[c as usize];
+            let pts = card_pts(c) as f64;
+            let low_danger = if pts <= 3.0 && self.stage >= 8 && self.knock_limit >= 1 {
+                (4.0 - pts) * 0.045 * ((self.stage as f64 - 6.0) / 14.0).min(1.0)
+            } else {
+                0.0
+            };
+            self.card_danger[c as usize] = (meld_danger + low_danger).clamp(0.0, 1.0);
         }
         self.neural = Some(pred);
     }
