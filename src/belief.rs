@@ -816,18 +816,14 @@ fn mcmc_hand_energy(
     dw_bin_energy: &[f64; 12],
     use_neural_dw: bool,
 ) -> (f64, u8) {
-    let (lo_scale, km_low, km_hi, dr_pen, dm_pen, dl_pen) = if let Some(ref mf) = info.meld_factors {
-        (
-            mf.card_lo_scale as f64,
-            mf.known_miss_low as f64,
-            mf.known_miss_hi as f64,
-            mf.disc_recent_pen as f64,
-            mf.disc_mid_pen as f64,
-            mf.decl_recent_pen as f64,
-        )
-    } else {
-        (1.0, 0.65, 1.45, 0.85, 0.35, 0.55)
-    };
+    let (lo_scale, meld_scale, km_low, km_hi, dr_pen, dm_pen, dl_pen) =
+        if info.meld_factors.is_some() {
+            // Preserve calibrated known-take & discard consistency while blending 25% of the
+            // swap-PL 96-meld + pair/adj energy (avoids swap-PL collapsing locked known_miss to 0).
+            (0.96, 0.25, 0.65, 1.45, 0.72, 0.35, 0.48)
+        } else {
+            (1.0, 0.0, 0.65, 1.45, 0.85, 0.35, 0.55)
+        };
 
     // 1. Per-card calibrated log-odds over free (non-locked) opponent cards
     let mut e = 0.0f64;
@@ -846,8 +842,10 @@ fn mcmc_hand_energy(
     e += dw_bin_energy[b];
 
     // 3. Learned 96-meld 3-card potentials + 2-card partials (~8 ns!)
-    if let Some(ref mf) = info.meld_factors {
-        e += mf.eval_meld_energy(h_mask, info.stage, info.knock_limit);
+    if meld_scale > 0.0 {
+        if let Some(ref mf) = info.meld_factors {
+            e += meld_scale * mf.eval_meld_energy(h_mask, info.stage, info.knock_limit);
+        }
     }
 
     // 4. Taken cards should almost certainly meld in opponent's hand
@@ -1031,7 +1029,7 @@ pub fn sample_worlds_mcmc(
         // Pairwise swap PL estimates local dw_bin_scale (~0.44), whereas global MCMC over all C(unseen, k)
         // hands must overcome the full combinatorial entropy barrier LN_Q_PRIOR (~0.63 with MeldFactors active)!
         let base_gamma = if info.seq_belief_active {
-            0.63
+            0.64
         } else {
             0.76
         };
@@ -1193,7 +1191,7 @@ pub fn enumerate_worlds_exact(
         // Pairwise swap PL estimates local dw_bin_scale (~0.44), whereas global MCMC over all C(unseen, k)
         // hands must overcome the full combinatorial entropy barrier LN_Q_PRIOR (~0.63 with MeldFactors active)!
         let base_gamma = if info.seq_belief_active {
-            0.63
+            0.64
         } else {
             0.76
         };

@@ -692,7 +692,7 @@ def evaluate_val(model, data, val_idx, device, batch_size=2048):
     for split_name in ("all", "std", "ok"):
         stats[split_name] = {
             "n": 0, "unseen_cnt": 0.0, "hold_bce": 0.0, "hold_brier": 0.0, "hold_bits": 0.0,
-            "dang_bce": 0.0, "dang_brier": 0.0, "bin_ce": 0.0, "dw_huber": 0.0, "dw_mae": 0.0,
+            "dang_bce": 0.0, "dang_brier": 0.0, "bin_ce": 0.0, "p10_bce": 0.0, "dw_huber": 0.0, "dw_mae": 0.0,
             "p10_brier": 0.0,
         }
     with torch.no_grad():
@@ -724,9 +724,12 @@ def evaluate_val(model, data, val_idx, device, batch_size=2048):
             brier_row = (((hp - b_op) ** 2) * b_un).sum(dim=1)
             bits_row = (hb_elem * b_un).sum(dim=1) / math.log(2.0)
 
-            dg_bce_row = F.binary_cross_entropy_with_logits(out[:, 52:104], b_dg, reduction="none").mean(dim=1)
-            dg_br_row = ((dp - b_dg) ** 2).mean(dim=1)
+            non_opp = (1.0 - b_op)
+            no_denom = non_opp.sum(dim=1).clamp_min(1.0)
+            dg_bce_row = (F.binary_cross_entropy_with_logits(out[:, 52:104], b_dg, reduction="none") * non_opp).sum(dim=1) / no_denom
+            dg_br_row = (((dp - b_dg) ** 2) * non_opp).sum(dim=1) / no_denom
             bin_ce_row = F.cross_entropy(out[:, 104:116], b_bin, reduction="none")
+            p10_bce_row = F.binary_cross_entropy(p10.clamp(1e-5, 1.0 - 1e-5), y10, reduction="none")
             dw_hub_row = F.huber_loss(out[:, 116], b_dw / 60.0, delta=0.25, reduction="none")
             dw_mae_row = (out[:, 116] * 60.0 - b_dw).abs()
             p10_br_row = (p10 - y10) ** 2
@@ -747,6 +750,7 @@ def evaluate_val(model, data, val_idx, device, batch_size=2048):
                 st["dang_bce"] += dg_bce_row[m].sum().item()
                 st["dang_brier"] += dg_br_row[m].sum().item()
                 st["bin_ce"] += bin_ce_row[m].sum().item()
+                st["p10_bce"] += p10_bce_row[m].sum().item()
                 st["dw_huber"] += dw_hub_row[m].sum().item()
                 st["dw_mae"] += dw_mae_row[m].sum().item()
                 st["p10_brier"] += p10_br_row[m].sum().item()
@@ -865,7 +869,7 @@ def main():
         st = evaluate_val(model, data, val_idx, device, batch_size=args.batch)
         a = st["all"]
         n_v = max(1, a["n"])
-        val_total = (a["hold_bce"] + 0.70 * a["dang_bce"] + 0.65 * a["bin_ce"] + 1.20 * a["dw_huber"]) / n_v
+        val_total = (a["hold_bce"] + 0.85 * a["dang_bce"] + 0.70 * a["bin_ce"] + 0.40 * a["p10_bce"] + 1.25 * a["dw_huber"]) / n_v
         marker = ""
         if val_total < best_val:
             best_val = val_total
