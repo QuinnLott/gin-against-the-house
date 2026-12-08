@@ -11,6 +11,7 @@ pub mod json;
 pub mod legacy_bot;
 pub mod nn;
 pub mod search;
+pub mod seq_belief;
 pub mod value_net;
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
