@@ -171,6 +171,114 @@ fn silu_deriv(x: f32) -> f32 {
     s * (1.0 + x * (1.0 - s))
 }
 
+/// Per-row symmetric `i8` weight quantization (`q = round(w / scale).clamp(-127, 127)`).
+pub fn quantize_row_major_i8(w: &[f32], rows: usize, cols: usize) -> (Vec<i8>, Vec<f32>) {
+    assert_eq!(w.len(), rows * cols);
+    let mut q = vec![0i8; rows * cols];
+    let mut scales = vec![0.0f32; rows];
+    for r in 0..rows {
+        let row = &w[r * cols..(r + 1) * cols];
+        let mut amax = 0.0f32;
+        for &v in row {
+            let a = v.abs();
+            if a > amax {
+                amax = a;
+            }
+        }
+        let scale = if amax > 1e-8 { amax / 127.0 } else { 1.0 / 127.0 };
+        let inv = 1.0 / scale;
+        scales[r] = scale;
+        let qrow = &mut q[r * cols..(r + 1) * cols];
+        for c in 0..cols {
+            qrow[c] = (row[c] * inv).round().clamp(-127.0, 127.0) as i8;
+        }
+    }
+    (q, scales)
+}
+
+/// Dequantizes per-row symmetric `i8` weights back to exact `f32` row-major weights.
+pub fn dequantize_row_major_i8(q: &[i8], scales: &[f32], rows: usize, cols: usize) -> Vec<f32> {
+    assert_eq!(q.len(), rows * cols);
+    assert_eq!(scales.len(), rows);
+    let mut w = vec![0.0f32; rows * cols];
+    for r in 0..rows {
+        let sc = scales[r];
+        let qrow = &q[r * cols..(r + 1) * cols];
+        let wrow = &mut w[r * cols..(r + 1) * cols];
+        for c in 0..cols {
+            wrow[c] = (qrow[c] as f32) * sc;
+        }
+    }
+    w
+}
+
+/// Pads row-major `i8` weights to a 16-byte-aligned row stride for SIMD128 `i32x4_dot_i16x8`.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+fn pack_i8_padded16(q: &[i8], rows: usize, cols: usize) -> (Vec<i8>, usize) {
+    let stride = (cols + 15) & !15;
+    let mut out = vec![0i8; rows * stride];
+    for r in 0..rows {
+        out[r * stride..r * stride + cols].copy_from_slice(&q[r * cols..(r + 1) * cols]);
+    }
+    (out, stride)
+}
+
+/// Dynamic 12-bit signed activation quantization + WASM SIMD128 `i32x4.dot_i16x8_s` GEMV/GEMM.
+/// Computes 16 int8×int16 MACs per inner iteration with zero risk of `i32` overflow (`127*2047*1024 < 2^28`).
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+fn simd128_i8_matmul_row(
+    x: &[f32],
+    in_dim: usize,
+    in_stride: usize,
+    w_q_pad: &[i8],
+    row_scale: &[f32],
+    b: &[f32],
+    out: &mut [f32],
+) {
+    use core::arch::wasm32::*;
+    let mut xmax = 0.0f32;
+    for i in 0..in_dim {
+        let a = x[i].abs();
+        if a > xmax {
+            xmax = a;
+        }
+    }
+    let out_dim = b.len();
+    if xmax <= 1e-8 {
+        out[..out_dim].copy_from_slice(b);
+        return;
+    }
+    let x_scale = xmax / 2047.0;
+    let inv_x = 1.0 / x_scale;
+    let mut x_q = vec![0i16; in_stride];
+    for i in 0..in_dim {
+        x_q[i] = (x[i] * inv_x).round().clamp(-2047.0, 2047.0) as i16;
+    }
+    unsafe {
+        let x_ptr = x_q.as_ptr();
+        for o in 0..out_dim {
+            let w_ptr = w_q_pad.as_ptr().add(o * in_stride);
+            let mut acc = i32x4_splat(0);
+            let mut p = 0usize;
+            while p < in_stride {
+                let w16 = v128_load(w_ptr.add(p) as *const v128);
+                let w_lo = i16x8_extend_low_i8x16(w16);
+                let w_hi = i16x8_extend_high_i8x16(w16);
+                let x_lo = v128_load(x_ptr.add(p) as *const v128);
+                let x_hi = v128_load(x_ptr.add(p + 8) as *const v128);
+                acc = i32x4_add(acc, i32x4_dot_i16x8(w_lo, x_lo));
+                acc = i32x4_add(acc, i32x4_dot_i16x8(w_hi, x_hi));
+                p += 16;
+            }
+            let sum = i32x4_extract_lane::<0>(acc)
+                + i32x4_extract_lane::<1>(acc)
+                + i32x4_extract_lane::<2>(acc)
+                + i32x4_extract_lane::<3>(acc);
+            out[o] = (sum as f32) * (x_scale * row_scale[o]) + b[o];
+        }
+    }
+}
+
 /// One dense linear layer with weights stored row-major as `[out_dim, in_dim]`.
 #[derive(Clone, Debug)]
 pub struct Linear {
@@ -179,6 +287,12 @@ pub struct Linear {
     pub w: Vec<f32>, // [out_dim * in_dim]
     pub b: Vec<f32>, // [out_dim]
     pub residual: bool,
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    pub w_q_pad: Vec<i8>,
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    pub q_scale: Vec<f32>,
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    pub q_stride: usize,
 }
 
 impl Linear {
@@ -193,12 +307,54 @@ impl Linear {
             let z = (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos();
             w.push((z as f32) * scale);
         }
+        Self::from_parts(in_dim, out_dim, w, vec![0.0; out_dim], residual && in_dim == out_dim)
+    }
+
+    pub fn from_parts(
+        in_dim: usize,
+        out_dim: usize,
+        w: Vec<f32>,
+        b: Vec<f32>,
+        residual: bool,
+    ) -> Self {
         Self {
             in_dim,
             out_dim,
             w,
-            b: vec![0.0; out_dim],
-            residual: residual && in_dim == out_dim,
+            b,
+            residual,
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            w_q_pad: Vec::new(),
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            q_scale: Vec::new(),
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            q_stride: 0,
+        }
+    }
+
+    pub fn from_quantized_i8(
+        in_dim: usize,
+        out_dim: usize,
+        q: &[i8],
+        scales: Vec<f32>,
+        b: Vec<f32>,
+        residual: bool,
+    ) -> Self {
+        let w = dequantize_row_major_i8(q, &scales, out_dim, in_dim);
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        let (w_q_pad, q_stride) = pack_i8_padded16(q, out_dim, in_dim);
+        Self {
+            in_dim,
+            out_dim,
+            w,
+            b,
+            residual,
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            w_q_pad,
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            q_scale: scales,
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            q_stride,
         }
     }
 }
@@ -358,28 +514,58 @@ impl Mlp {
         let n_layers = self.layers.len();
         for (li, l) in self.layers.iter().enumerate() {
             let is_last = li + 1 == n_layers;
-            // Matrix-vector multiply via 8-wide lane accumulators (auto-vectorized to NEON/AVX2 FMA!)
-            let in8 = l.in_dim & !7;
-            for o in 0..l.out_dim {
-                let row = &l.w[o * l.in_dim..(o + 1) * l.in_dim];
-                let mut acc = [0.0f32; 8];
-                let mut i = 0;
-                while i < in8 {
-                    for lane in 0..8 {
-                        acc[lane] += row[i + lane] * buf_a[i + lane];
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            let used_simd_i8 = if !l.w_q_pad.is_empty() {
+                simd128_i8_matmul_row(
+                    &buf_a,
+                    l.in_dim,
+                    l.q_stride,
+                    &l.w_q_pad,
+                    &l.q_scale,
+                    &l.b,
+                    &mut buf_b,
+                );
+                if !is_last {
+                    for o in 0..l.out_dim {
+                        let act = silu(buf_b[o]);
+                        buf_b[o] = if l.residual { act + buf_a[o] } else { act };
                     }
-                    i += 8;
                 }
-                let mut sum = l.b[o] + (acc[0] + acc[1]) + (acc[2] + acc[3]) + (acc[4] + acc[5]) + (acc[6] + acc[7]);
-                while i < l.in_dim {
-                    sum += row[i] * buf_a[i];
-                    i += 1;
-                }
-                if is_last {
-                    buf_b[o] = sum;
-                } else {
-                    let act = silu(sum);
-                    buf_b[o] = if l.residual { act + buf_a[o] } else { act };
+                true
+            } else {
+                false
+            };
+            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+            let used_simd_i8 = false;
+
+            if !used_simd_i8 {
+                // Matrix-vector multiply via 8-wide lane accumulators (auto-vectorized to NEON/AVX2 FMA!)
+                let in8 = l.in_dim & !7;
+                for o in 0..l.out_dim {
+                    let row = &l.w[o * l.in_dim..(o + 1) * l.in_dim];
+                    let mut acc = [0.0f32; 8];
+                    let mut i = 0;
+                    while i < in8 {
+                        for lane in 0..8 {
+                            acc[lane] += row[i + lane] * buf_a[i + lane];
+                        }
+                        i += 8;
+                    }
+                    let mut sum = l.b[o]
+                        + (acc[0] + acc[1])
+                        + (acc[2] + acc[3])
+                        + (acc[4] + acc[5])
+                        + (acc[6] + acc[7]);
+                    while i < l.in_dim {
+                        sum += row[i] * buf_a[i];
+                        i += 1;
+                    }
+                    if is_last {
+                        buf_b[o] = sum;
+                    } else {
+                        let act = silu(sum);
+                        buf_b[o] = if l.residual { act + buf_a[o] } else { act };
+                    }
                 }
             }
             if is_last {
@@ -390,43 +576,78 @@ impl Mlp {
         }
     }
 
-    /// Batched AMX-accelerated forward pass for inference (`x`: `[batch, in_dim]`, returns `[batch, out_dim]`).
+    /// Batched AMX / WASM-SIMD128-accelerated forward pass for inference (`x`: `[batch, in_dim]`).
     pub fn forward_batch_infer(&self, x: &[f32], batch: usize) -> Vec<f32> {
         let mut cur = x.to_vec();
         let n_layers = self.layers.len();
         for (li, l) in self.layers.iter().enumerate() {
             let is_last = li + 1 == n_layers;
             let mut y = vec![0.0f32; batch * l.out_dim];
-            // Y [B, out] = cur [B, in] * W^T [in, out]
-            sgemm(
-                false,
-                true,
-                batch,
-                l.out_dim,
-                l.in_dim,
-                1.0,
-                &cur,
-                l.in_dim,
-                &l.w,
-                l.in_dim,
-                0.0,
-                &mut y,
-                l.out_dim,
-            );
-            for b in 0..batch {
-                let row = &mut y[b * l.out_dim..(b + 1) * l.out_dim];
-                if is_last {
-                    for o in 0..l.out_dim {
-                        row[o] += l.b[o];
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            let used_simd_i8 = if !l.w_q_pad.is_empty() {
+                for b in 0..batch {
+                    let x_row = &cur[b * l.in_dim..(b + 1) * l.in_dim];
+                    let y_row = &mut y[b * l.out_dim..(b + 1) * l.out_dim];
+                    simd128_i8_matmul_row(
+                        x_row,
+                        l.in_dim,
+                        l.q_stride,
+                        &l.w_q_pad,
+                        &l.q_scale,
+                        &l.b,
+                        y_row,
+                    );
+                    if !is_last {
+                        if l.residual {
+                            for o in 0..l.out_dim {
+                                y_row[o] = silu(y_row[o]) + x_row[o];
+                            }
+                        } else {
+                            for o in 0..l.out_dim {
+                                y_row[o] = silu(y_row[o]);
+                            }
+                        }
                     }
-                } else if l.residual {
-                    let prev = &cur[b * l.in_dim..(b + 1) * l.in_dim];
-                    for o in 0..l.out_dim {
-                        row[o] = silu(row[o] + l.b[o]) + prev[o];
-                    }
-                } else {
-                    for o in 0..l.out_dim {
-                        row[o] = silu(row[o] + l.b[o]);
+                }
+                true
+            } else {
+                false
+            };
+            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+            let used_simd_i8 = false;
+
+            if !used_simd_i8 {
+                // Y [B, out] = cur [B, in] * W^T [in, out]
+                sgemm(
+                    false,
+                    true,
+                    batch,
+                    l.out_dim,
+                    l.in_dim,
+                    1.0,
+                    &cur,
+                    l.in_dim,
+                    &l.w,
+                    l.in_dim,
+                    0.0,
+                    &mut y,
+                    l.out_dim,
+                );
+                for b in 0..batch {
+                    let row = &mut y[b * l.out_dim..(b + 1) * l.out_dim];
+                    if is_last {
+                        for o in 0..l.out_dim {
+                            row[o] += l.b[o];
+                        }
+                    } else if l.residual {
+                        let prev = &cur[b * l.in_dim..(b + 1) * l.in_dim];
+                        for o in 0..l.out_dim {
+                            row[o] = silu(row[o] + l.b[o]) + prev[o];
+                        }
+                    } else {
+                        for o in 0..l.out_dim {
+                            row[o] = silu(row[o] + l.b[o]);
+                        }
                     }
                 }
             }
@@ -675,13 +896,7 @@ impl Mlp {
                 r.read_exact(&mut u4)?;
                 *v = f32::from_le_bytes(u4);
             }
-            layers.push(Linear {
-                in_dim,
-                out_dim,
-                w,
-                b,
-                residual,
-            });
+            layers.push(Linear::from_parts(in_dim, out_dim, w, b, residual));
         }
         Ok(Self { layers })
     }

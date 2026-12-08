@@ -536,6 +536,254 @@ fn generate_two_tower_value_data(
     all
 }
 
+struct PendingCandEntry {
+    plan_x: [f32; PLAN_IN],
+    world_x: [f32; WORLD_IN],
+    direct: [f32; DIRECT_DIM],
+    crn_dist: [f32; PTS_BINS],
+    crn_pts: f32,
+}
+
+struct PendingValueGroup {
+    seat: u8,
+    group_id: u32,
+    entries: Vec<PendingCandEntry>,
+}
+
+/// Phase 4C Gen 4.2: 100% Pure-Search Outcome-Anchored Multi-Candidate CRN Value Generator (`value-search-v2`).
+///
+/// Plays pure-search self-play hands (using the calibrated Phase 4B search teacher at match-neutral
+/// `score = [0, 0], target = 250` so targets reflect unbiased single-hand signed-points EV including
+/// optimal Gin-hunting, defensive discarding, and knock timing).
+/// At sampled non-knock `Phase::Disc` states (`stock > 4`):
+///   - `cands[0]` is ALWAYS the actual pure-search discard played on-policy.
+///   - `cands[1..3]` are up to 2 top alternatives + 1 exploratory suboptimal legal discard.
+///   - All candidates are evaluated under `K = 8` shared CRN stock permutations against the exact `opp_mask`.
+/// Once the hand terminates with true pure-search outcome `real_signed`, each candidate `k` is anchored:
+///   `delta_k = crn_pts[k] - crn_pts[0]`
+///   `target_pts[k]  = (0.60 * (real_signed + delta_k) + 0.40 * crn_pts[k]).clamp(-65.0, 65.0)`
+///   `target_dist[k] = 0.60 * one_hot(bin(round(real_signed + delta_k))) + 0.40 * crn_dist[k]`
+/// This centers absolute values on true search-equilibrium play while preserving 100% exact low-variance
+/// CRN within-group discard advantages (`target_pts[k] - target_pts[0] == delta_k`)!
+fn generate_two_tower_value_search_v2(
+    n_hands: usize,
+    seed: u64,
+) -> Vec<TwoTowerValueRecord> {
+    let n_threads = thread::available_parallelism().map(|n| n.get()).unwrap_or(8);
+    let w = ApexWeights::default();
+    let partials: Vec<Vec<TwoTowerValueRecord>> = thread::scope(|s| {
+        let mut handles = Vec::new();
+        for t in 0..n_threads {
+            let start = t * n_hands / n_threads;
+            let end = (t + 1) * n_hands / n_threads;
+            handles.push(s.spawn(move || {
+                let mut rng = Rng::from_seed(seed ^ ((t as u64).wrapping_mul(0x9e3779b97f4a7c15)));
+                let mut out = Vec::with_capacity((end - start) * 48);
+                let prof = MatchOpponentProfile::default();
+                let mut cfg = SearchConfig::self_play_gen();
+                cfg.stage1_worlds = 64;
+                cfg.stage2_worlds = 160;
+                // Use verified Phase 4B teacher (SeqBeliefNet + ApexValueNet ensemble) for unbiased search targets!
+                cfg.two_tower_blend = 0.0;
+                let mut local_gid = ((t as u32) << 24) + 1;
+
+                for h_idx in start..end {
+                    let ok = (h_idx & 1) == 1;
+                    // Match-neutral 250-pt context ensures pure single-hand expected-points search equilibrium
+                    let target = 250;
+                    let score = [0i32, 0i32];
+                    let dealer = (h_idx % 2) as u8;
+                    let mut g = if ok {
+                        GameState::deal_random_oklahoma(&mut rng, dealer)
+                    } else {
+                        GameState::deal_random(&mut rng, dealer)
+                    };
+                    let mut pending: Vec<PendingValueGroup> = Vec::with_capacity(24);
+                    let mut guard = 0;
+
+                    while g.phase != Phase::Over && guard < 160 {
+                        guard += 1;
+                        let p = g.turn;
+                        let opp = 1 - p;
+                        let v = g.view_with_target(p, score, target);
+
+                        let act = search_best_move(&v, &prof, &cfg, rng.next_u64()).best_action;
+
+                        // Sample ~80% of non-knock pure-search Phase::Disc decisions (`stock > 4`)
+                        if g.phase == Phase::Disc && g.stock.len() > 4 {
+                            if let Action::Disc { c: chosen_c, knock: false } = act {
+                                if rng.next_f64() < 0.80 {
+                                    let info = PublicInfo::derive_analytical_only(&v, &prof);
+                                    let opp_mask = g.hands[opp as usize];
+                                    let mut pile_mask = 0u64;
+                                    for &pc in &v.pile {
+                                        pile_mask |= 1u64 << pc;
+                                    }
+
+                                    let def_mult = w.def_base + w.def_stage_slope * info.stage as f64;
+                                    let (top_c, top_dw, k_top) = best_discard_11_top_k(
+                                        v.hand_mask,
+                                        v.taken,
+                                        info.seen_mask,
+                                        info.known_opp_mask,
+                                        info.opp_disc_mask,
+                                        info.opp_decl_mask,
+                                        info.stage,
+                                        def_mult,
+                                        &w,
+                                        None,
+                                        v.knock_limit,
+                                    );
+
+                                    // cands[0] is ALWAYS the actual on-policy pure-search discard!
+                                    let mut cands: Vec<u8> = Vec::with_capacity(4);
+                                    cands.push(chosen_c);
+                                    for j in 0..k_top {
+                                        if cands.len() >= 3 {
+                                            break;
+                                        }
+                                        if top_dw[j] > 0 && !cands.contains(&top_c[j]) {
+                                            cands.push(top_c[j]);
+                                        }
+                                    }
+                                    // Always include 1 exploratory suboptimal legal discard
+                                    let mut legal_other: Vec<u8> = Vec::with_capacity(11);
+                                    for &hc in &v.hand {
+                                        if hc as i8 != v.taken && !cands.contains(&hc) {
+                                            if deadwood_mask(v.hand_mask ^ (1u64 << hc)) > 0 {
+                                                legal_other.push(hc);
+                                            }
+                                        }
+                                    }
+                                    if !legal_other.is_empty() {
+                                        let exp_c = legal_other[rng.gen_range(legal_other.len())];
+                                        cands.push(exp_c);
+                                    }
+
+                                    if cands.len() >= 2 {
+                                        let mut stock_perms: Vec<Vec<u8>> = Vec::with_capacity(8);
+                                        for _ in 0..8 {
+                                            let mut sp = g.stock.clone();
+                                            rng.shuffle(&mut sp);
+                                            stock_perms.push(sp);
+                                        }
+
+                                        let base_s2 = extract_my_second_order(&v);
+                                        let gid = local_gid;
+                                        local_gid = local_gid.wrapping_add(1);
+                                        let mut entries = Vec::with_capacity(cands.len());
+
+                                        for &dc in &cands {
+                                            let h10 = v.hand_mask ^ (1u64 << dc);
+                                            let pm_after = pile_mask | (1u64 << dc);
+                                            let mut s2 = base_s2;
+                                            s2.my_known_taken_mask &= !(1u64 << dc);
+                                            s2.just_discarded = Some(dc);
+
+                                            let mut plan_x = [0.0f32; PLAN_IN];
+                                            let mut world_x = [0.0f32; WORLD_IN];
+                                            let my_dw = extract_plan_features(
+                                                h10,
+                                                pm_after,
+                                                info.stage,
+                                                v.stock_count,
+                                                v.knock_limit,
+                                                &s2,
+                                                &mut plan_x,
+                                            );
+                                            let opp_dw = extract_world_features(
+                                                opp_mask,
+                                                pile_mask,
+                                                info.known_opp_mask,
+                                                info.opp_disc_mask,
+                                                info.opp_takes,
+                                                info.stage,
+                                                v.stock_count,
+                                                v.knock_limit,
+                                                &mut world_x,
+                                            );
+                                            let fm = if melds3_mask(opp_mask, dc) { 1.0f32 } else { 0.0f32 };
+                                            let fl = if card_pts(dc) <= 3 && v.knock_limit >= 1 && opp_dw <= v.knock_limit + 7 {
+                                                1.0f32
+                                            } else {
+                                                0.0f32
+                                            };
+                                            let dw_diff = ((opp_dw as f32) - (my_dw as f32)) / 40.0;
+                                            let fg = if fm > 0.5 && opp_dw <= 12 { 1.0f32 } else { 0.0f32 };
+                                            let direct = [fm, fl, dw_diff, fg];
+
+                                            let (crn_dist, crn_pts) =
+                                                eval_candidate_crn_rollouts(&v, opp_mask, &stock_perms, dc, &w);
+                                            entries.push(PendingCandEntry {
+                                                plan_x,
+                                                world_x,
+                                                direct,
+                                                crn_dist,
+                                                crn_pts,
+                                            });
+                                        }
+                                        pending.push(PendingValueGroup {
+                                            seat: p,
+                                            group_id: gid,
+                                            entries,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+
+                        if g.act(act).is_err() {
+                            break;
+                        }
+                    }
+
+                    // Anchor every pending group to the hand's true pure-search outcome while preserving exact CRN deltas!
+                    if let Some(res) = g.result {
+                        const REAL_W: f32 = 0.60;
+                        const CRN_W: f32 = 1.0 - REAL_W;
+                        for grp in pending {
+                            let real_signed: f32 = if res.kind == ResultKind::Void {
+                                0.0
+                            } else if res.winner == grp.seat {
+                                res.points as f32
+                            } else {
+                                -(res.points as f32)
+                            };
+                            let base_crn = grp.entries[0].crn_pts;
+                            for e in grp.entries {
+                                let delta = e.crn_pts - base_crn;
+                                let shifted_real = (real_signed + delta).clamp(-65.0, 65.0);
+                                let target_pts = (REAL_W * shifted_real + CRN_W * e.crn_pts).clamp(-65.0, 65.0);
+                                let mut target_dist = [0.0f32; PTS_BINS];
+                                for b in 0..PTS_BINS {
+                                    target_dist[b] = CRN_W * e.crn_dist[b];
+                                }
+                                target_dist[signed_pts_to_bin(shifted_real.round() as i32)] += REAL_W;
+                                out.push(TwoTowerValueRecord {
+                                    plan_x: e.plan_x,
+                                    world_x: e.world_x,
+                                    direct: e.direct,
+                                    target_dist,
+                                    target_pts,
+                                    group_id: grp.group_id,
+                                });
+                            }
+                        }
+                    }
+                }
+                out
+            }));
+        }
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let total: usize = partials.iter().map(|v| v.len()).sum();
+    let mut all = Vec::with_capacity(total);
+    for mut p in partials {
+        all.append(&mut p);
+    }
+    all
+}
+
 fn load_models() {
     let dir = Path::new("models");
     let seq_p = dir.join("seq_belief_tier4.bin");
@@ -634,8 +882,46 @@ fn main() {
                 t1
             );
         }
+        "value-search-v2" => {
+            let recs = generate_two_tower_value_search_v2(n_hands, seed);
+            let t1 = t0.elapsed().as_secs_f64();
+            write_value_records(out_path, &recs).expect("write value search v2");
+            println!(
+                "[gin-gen-tier4] Wrote {} value-search-v2 records to {} in {:.1}s ({:.1}s gen)",
+                recs.len(),
+                out_path,
+                t0.elapsed().as_secs_f64(),
+                t1
+            );
+        }
+        "quantize" => {
+            let in_p = args.get(2).expect("missing <in_path>");
+            let out_p = args.get(3).expect("missing <out_path>");
+            let bytes = fs::read(in_p).expect("read input model");
+            if bytes.starts_with(b"GINSB") {
+                let net = gin_house::seq_belief::SeqBeliefNet::from_bytes(&bytes).expect("parse GINSB");
+                net.save_quantized_i8(out_p).expect("save GINSB002");
+                let out_sz = fs::metadata(out_p).unwrap().len();
+                println!(
+                    "[gin-gen-tier4] Quantized SeqBeliefNet: {} ({:.2} MB) -> {} ({:.2} MB, {:.2}x smaller)",
+                    in_p, bytes.len() as f64 / 1e6, out_p, out_sz as f64 / 1e6,
+                    bytes.len() as f64 / out_sz as f64
+                );
+            } else if bytes.starts_with(b"GINTW") {
+                let net = gin_house::two_tower_value::TwoTowerValueNet::from_bytes(&bytes).expect("parse GINTW");
+                net.save_quantized_i8(out_p).expect("save GINTW002");
+                let out_sz = fs::metadata(out_p).unwrap().len();
+                println!(
+                    "[gin-gen-tier4] Quantized TwoTowerValueNet: {} ({:.2} MB) -> {} ({:.2} MB, {:.2}x smaller)",
+                    in_p, bytes.len() as f64 / 1e6, out_p, out_sz as f64 / 1e6,
+                    bytes.len() as f64 / out_sz as f64
+                );
+            } else {
+                panic!("Unknown model magic in {}", in_p);
+            }
+        }
         _ => {
-            eprintln!("Usage: gin-gen-tier4 <belief-fast|belief-search|value-fast|value-search> <n_hands> <out_path> [seed]");
+            eprintln!("Usage: gin-gen-tier4 <belief-fast|belief-search|value-fast|value-search|value-search-v2|quantize> ...");
             std::process::exit(1);
         }
     }

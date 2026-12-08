@@ -395,6 +395,41 @@ impl SeqBeliefNet {
         w.flush()
     }
 
+    /// Saves a compact per-row symmetric `i8`-quantized checkpoint (`GINSB002`, ~0.92 MB — 3.9× smaller!).
+    pub fn save_quantized_i8<P: AsRef<Path>>(&self, path: P) -> std::io::Result<()> {
+        if let Some(parent) = path.as_ref().parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut w = BufWriter::new(File::create(path)?);
+        w.write_all(b"GINSB002")?;
+        w.write_all(&(self.gru.in_dim as u32).to_le_bytes())?;
+        w.write_all(&(self.gru.hidden_dim as u32).to_le_bytes())?;
+        let write_qmat = |wr: &mut BufWriter<File>, mat: &[f32], rows: usize, cols: usize| -> std::io::Result<()> {
+            let (q, sc) = crate::nn::quantize_row_major_i8(mat, rows, cols);
+            for &s in &sc { wr.write_all(&s.to_le_bytes())?; }
+            let raw: Vec<u8> = q.into_iter().map(|v| v as u8).collect();
+            wr.write_all(&raw)?;
+            Ok(())
+        };
+        write_qmat(&mut w, &self.gru.w_ih, 3 * self.gru.hidden_dim, self.gru.in_dim)?;
+        write_qmat(&mut w, &self.gru.w_hh, 3 * self.gru.hidden_dim, self.gru.hidden_dim)?;
+        for &v in &self.gru.b_ih { w.write_all(&v.to_le_bytes())?; }
+        for &v in &self.gru.b_hh { w.write_all(&v.to_le_bytes())?; }
+        w.write_all(&[if self.meld_factors.trained { 1u8 } else { 0u8 }])?;
+        let mf = self.meld_factors.to_vec();
+        w.write_all(&(mf.len() as u32).to_le_bytes())?;
+        for &v in &mf { w.write_all(&v.to_le_bytes())?; }
+        w.write_all(&(self.head.layers.len() as u32).to_le_bytes())?;
+        for l in &self.head.layers {
+            w.write_all(&(l.in_dim as u32).to_le_bytes())?;
+            w.write_all(&(l.out_dim as u32).to_le_bytes())?;
+            w.write_all(&[if l.residual { 1u8 } else { 0u8 }])?;
+            write_qmat(&mut w, &l.w, l.out_dim, l.in_dim)?;
+            for &v in &l.b { w.write_all(&v.to_le_bytes())?; }
+        }
+        w.flush()
+    }
+
     pub fn load<P: AsRef<Path>>(path: P) -> std::io::Result<Self> {
         let mut r = BufReader::new(File::open(path)?);
         Self::load_reader(&mut r)
@@ -408,12 +443,16 @@ impl SeqBeliefNet {
     fn load_reader<R: Read>(r: &mut R) -> std::io::Result<Self> {
         let mut magic = [0u8; 8];
         r.read_exact(&mut magic)?;
-        if &magic != b"GINSB001" {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "bad GINSB001 magic",
-            ));
-        }
+        let quantized = match &magic {
+            b"GINSB001" => false,
+            b"GINSB002" => true,
+            _ => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "bad GINSB001/GINSB002 magic",
+                ));
+            }
+        };
         let read_u32 = |rd: &mut R| -> std::io::Result<u32> {
             let mut b = [0u8; 4];
             rd.read_exact(&mut b)?;
@@ -428,11 +467,29 @@ impl SeqBeliefNet {
             }
             Ok(out)
         };
+        let read_i8_vec = |rd: &mut R, n: usize| -> std::io::Result<Vec<i8>> {
+            let mut raw = vec![0u8; n];
+            rd.read_exact(&mut raw)?;
+            Ok(raw.into_iter().map(|v| v as i8).collect())
+        };
 
         let in_dim = read_u32(r)? as usize;
         let hidden_dim = read_u32(r)? as usize;
-        let w_ih = read_f32_vec(r, 3 * hidden_dim * in_dim)?;
-        let w_hh = read_f32_vec(r, 3 * hidden_dim * hidden_dim)?;
+        let (w_ih, w_hh) = if quantized {
+            let sc_ih = read_f32_vec(r, 3 * hidden_dim)?;
+            let q_ih = read_i8_vec(r, 3 * hidden_dim * in_dim)?;
+            let sc_hh = read_f32_vec(r, 3 * hidden_dim)?;
+            let q_hh = read_i8_vec(r, 3 * hidden_dim * hidden_dim)?;
+            (
+                crate::nn::dequantize_row_major_i8(&q_ih, &sc_ih, 3 * hidden_dim, in_dim),
+                crate::nn::dequantize_row_major_i8(&q_hh, &sc_hh, 3 * hidden_dim, hidden_dim),
+            )
+        } else {
+            (
+                read_f32_vec(r, 3 * hidden_dim * in_dim)?,
+                read_f32_vec(r, 3 * hidden_dim * hidden_dim)?,
+            )
+        };
         let b_ih = read_f32_vec(r, 3 * hidden_dim)?;
         let b_hh = read_f32_vec(r, 3 * hidden_dim)?;
         let gru = GruLayer { in_dim, hidden_dim, w_ih, w_hh, b_ih, b_hh };
@@ -455,15 +512,16 @@ impl SeqBeliefNet {
             let mut flag = [0u8; 1];
             r.read_exact(&mut flag)?;
             let residual = flag[0] != 0;
-            let w = read_f32_vec(r, l_in * l_out)?;
-            let b = read_f32_vec(r, l_out)?;
-            layers.push(crate::nn::Linear {
-                in_dim: l_in,
-                out_dim: l_out,
-                w,
-                b,
-                residual,
-            });
+            if quantized {
+                let scales = read_f32_vec(r, l_out)?;
+                let q = read_i8_vec(r, l_in * l_out)?;
+                let b = read_f32_vec(r, l_out)?;
+                layers.push(crate::nn::Linear::from_quantized_i8(l_in, l_out, &q, scales, b, residual));
+            } else {
+                let w = read_f32_vec(r, l_in * l_out)?;
+                let b = read_f32_vec(r, l_out)?;
+                layers.push(crate::nn::Linear::from_parts(l_in, l_out, w, b, residual));
+            }
         }
         Ok(Self {
             gru,

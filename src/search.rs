@@ -125,7 +125,7 @@ impl SearchConfig {
             value_ensemble_override: None,
             seq_belief_override: None,
             two_tower_override: None,
-            two_tower_blend: 0.70,
+            two_tower_blend: 0.45,
             weights: ApexWeights::default(),
         }
     }
@@ -155,7 +155,7 @@ impl SearchConfig {
             value_ensemble_override: None,
             seq_belief_override: None,
             two_tower_override: None,
-            two_tower_blend: 0.70,
+            two_tower_blend: 0.45,
             weights: ApexWeights::default(),
         }
     }
@@ -184,7 +184,7 @@ impl SearchConfig {
             value_ensemble_override: None,
             seq_belief_override: None,
             two_tower_override: None,
-            two_tower_blend: 0.70,
+            two_tower_blend: 0.45,
             weights: ApexWeights::default(),
         }
     }
@@ -213,7 +213,7 @@ impl SearchConfig {
             value_ensemble_override: None,
             seq_belief_override: None,
             two_tower_override: None,
-            two_tower_blend: 0.70,
+            two_tower_blend: 0.45,
             weights: ApexWeights::default(),
         }
     }
@@ -242,7 +242,7 @@ impl SearchConfig {
             value_ensemble_override: None,
             seq_belief_override: None,
             two_tower_override: None,
-            two_tower_blend: 0.70,
+            two_tower_blend: 0.45,
             weights: ApexWeights::default(),
         }
     }
@@ -271,7 +271,7 @@ impl SearchConfig {
             value_ensemble_override: None,
             seq_belief_override: None,
             two_tower_override: None,
-            two_tower_blend: 0.70,
+            two_tower_blend: 0.45,
             weights: ApexWeights::default(),
         }
     }
@@ -300,7 +300,7 @@ impl SearchConfig {
             value_ensemble_override: None,
             seq_belief_override: None,
             two_tower_override: None,
-            two_tower_blend: 0.70,
+            two_tower_blend: 0.45,
             weights: ApexWeights::default(),
         }
     }
@@ -849,17 +849,33 @@ fn prepare_plans(
             }
         }
 
-        // Phase 4C World-Conditional Stock Expectimax: pre-encode top-3 post-draw discards (plus legal knocks/Gin!)
-        // for EVERY unseen stock card ONCE per move!
+        // Phase 4C Belief-Marginalized Stock Expectimax: pre-encode top-3 post-draw discards for EVERY unseen
+        // stock card ONCE per move, pick the single non-peeking optimal discard via 16 representative MCMC worlds,
+        // and populate BOTH `stock_best_disc_cache` (for rollout leg!) and `stock_tt` (for TwoTower leg!)!
         if v.phase == Phase::Draw && !info.unseen.is_empty() {
             let def_mult = w.def_base + w.def_stage_slope * info.stage as f64;
             let k_lim = v.knock_limit.min(10);
+            let eq = MatchEquity::global();
+            let eq_lut = build_match_equity_lut(
+                v.score[0],
+                v.score[1],
+                v.target_score,
+                v.dealer,
+                v.me,
+                eq,
+            );
             let mut stock_opts: Vec<Vec<StockCardOption>> = vec![Vec::new(); 52];
+            let mut tt_stock_disc_cache = [-1i8; 52];
             let mut s_batch_x: Vec<f32> = Vec::with_capacity(info.unseen.len() * 3 * PLAN_IN);
             let mut s_meta: Vec<(u8, Option<u8>)> = Vec::with_capacity(info.unseen.len() * 3);
-            let mut s_map: Vec<(usize, usize)> = Vec::with_capacity(info.unseen.len() * 3);
+            // Per unseen card: (sc_u, start_row, k_rows, top_c[3], opt_knock_info)
+            let mut sc_entries: Vec<(usize, usize, usize, [u8; 3], Option<(u8, u8, Vec<crate::cards::Meld>)>)> =
+                Vec::with_capacity(info.unseen.len());
 
             for &sc in &info.unseen {
+                if (info.known_opp_mask & (1u64 << sc)) != 0 {
+                    continue;
+                }
                 let h11 = v.hand_mask | (1u64 << sc);
                 let seen_after = info.seen_mask | (1u64 << sc);
                 let (top_c, top_dw, k) = best_discard_11_top_k(
@@ -876,39 +892,33 @@ fn prepare_plans(
                     v.knock_limit,
                 );
                 let sc_u = sc as usize;
-                let mut added_gin = false;
-                for j in 0..k {
-                    let dc = top_c[j];
-                    let dw = top_dw[j];
-                    let h10 = h11 ^ (1u64 << dc);
-                    if dw == 0 {
-                        let an = analyze_mask(h10);
-                        stock_opts[sc_u].clear();
-                        stock_opts[sc_u].push(StockCardOption {
-                            knock_info: Some((0, an.melds)),
-                            encoded_plan: None,
-                        });
-                        added_gin = true;
-                        break;
-                    }
-                    if dw <= k_lim && j == 0 {
-                        let an = analyze_mask(h10);
-                        stock_opts[sc_u].push(StockCardOption {
-                            knock_info: Some((an.dw, an.melds)),
-                            encoded_plan: None,
-                        });
-                    }
-                }
-                if added_gin {
+                if k == 0 {
                     continue;
                 }
+                if top_dw[0] == 0 {
+                    let h10 = h11 ^ (1u64 << top_c[0]);
+                    let an = analyze_mask(h10);
+                    tt_stock_disc_cache[sc_u] = top_c[0] as i8;
+                    stock_opts[sc_u].push(StockCardOption {
+                        knock_info: Some((0, an.melds)),
+                        encoded_plan: None,
+                    });
+                    continue;
+                }
+                let opt_knock = if top_dw[0] <= k_lim {
+                    let an = analyze_mask(h11 ^ (1u64 << top_c[0]));
+                    Some((top_c[0], an.dw, an.melds))
+                } else {
+                    None
+                };
+                let start_row = s_meta.len();
                 for j in 0..k {
                     let dc = top_c[j];
                     let h10 = h11 ^ (1u64 << dc);
                     let mut s2 = base_s2;
                     s2.my_known_taken_mask &= !(1u64 << dc);
                     s2.just_discarded = Some(dc);
-                    let dw = extract_plan_features(
+                    let dw_f = extract_plan_features(
                         h10,
                         pile_mask | (1u64 << dc),
                         info.stage + 1,
@@ -917,27 +927,117 @@ fn prepare_plans(
                         &s2,
                         &mut pbuf,
                     );
-                    let opt_idx = stock_opts[sc_u].len();
-                    stock_opts[sc_u].push(StockCardOption {
-                        knock_info: None,
-                        encoded_plan: None,
-                    });
                     s_batch_x.extend_from_slice(&pbuf);
-                    s_meta.push((dw, Some(dc)));
-                    s_map.push((sc_u, opt_idx));
+                    s_meta.push((dw_f, Some(dc)));
                 }
+                sc_entries.push((sc_u, start_row, k, top_c, opt_knock));
             }
 
-            if !s_map.is_empty() {
+            if !s_meta.is_empty() {
                 let enc_stock = tt.encode_plans(&s_batch_x, &s_meta);
-                for (ei, &(sc_u, opt_idx)) in s_map.iter().enumerate() {
-                    stock_opts[sc_u][opt_idx].encoded_plan = Some(enc_stock[ei].clone());
+                // Encode 24 fast representative MCMC opponent worlds and condition each unseen stock card `sc`
+                // strictly on worlds where `sc` is NOT in `rw.opp_mask` (`P(W | sc drawn from stock)`).
+                let mut m_rng = Rng::from_seed(
+                    v.hand_mask ^ ((info.stage as u64).wrapping_mul(0x9e3779b97f4a7c15)) ^ 0x570C_0024,
+                );
+                let rep_worlds = sample_worlds_mcmc(info, 24, 0, false, &mut m_rng);
+                let mut rw_feats = vec![0.0f32; rep_worlds.len() * WORLD_IN];
+                let mut rw_meta = Vec::with_capacity(rep_worlds.len());
+                let mut wbuf = [0.0f32; WORLD_IN];
+                for (wi, rw) in rep_worlds.iter().enumerate() {
+                    let dw = extract_world_features(
+                        rw.opp_mask,
+                        pile_mask,
+                        info.known_opp_mask,
+                        info.opp_disc_mask,
+                        info.opp_takes,
+                        info.stage,
+                        v.stock_count,
+                        v.knock_limit,
+                        &mut wbuf,
+                    );
+                    rw_feats[wi * WORLD_IN..(wi + 1) * WORLD_IN].copy_from_slice(&wbuf);
+                    rw_meta.push((rw.opp_mask, dw));
+                }
+                let rep_ew = tt.encode_worlds(&rw_feats, &rw_meta);
+
+                for (sc_u, start_row, k, top_c, opt_knock) in sc_entries {
+                    let sc_bit = 1u64 << sc_u;
+                    let mut best_j = 0usize;
+                    let mut best_obj = f64::NEG_INFINITY;
+                    for j in 0..k {
+                        let ep = &enc_stock[start_row + j];
+                        let mut sw = 0.0;
+                        let mut sobj = 0.0;
+                        for (wi, rw) in rep_worlds.iter().enumerate() {
+                            if (rw.opp_mask & sc_bit) != 0 {
+                                continue;
+                            }
+                            let (twp, tpts, _) = tt.eval_pair(ep, &rep_ew[wi], v.knock_limit, &eq_lut);
+                            sw += rw.weight;
+                            sobj += rw.weight * plan_objective(twp, tpts, match_equity);
+                        }
+                        if sw <= 1e-12 {
+                            for (wi, rw) in rep_worlds.iter().enumerate() {
+                                let (twp, tpts, _) = tt.eval_pair(ep, &rep_ew[wi], v.knock_limit, &eq_lut);
+                                sw += rw.weight;
+                                sobj += rw.weight * plan_objective(twp, tpts, match_equity);
+                            }
+                        }
+                        let avg_obj = sobj / sw.max(1e-12);
+                        if avg_obj > best_obj {
+                            best_obj = avg_obj;
+                            best_j = j;
+                        }
+                    }
+                    tt_stock_disc_cache[sc_u] = top_c[best_j] as i8;
+
+                    // Also check if immediate legal knock beats continuing on average over valid worlds!
+                    let mut choose_knock = false;
+                    if let Some((_kc, k_dw, ref k_melds)) = opt_knock {
+                        let mut sw = 0.0;
+                        let mut kobj = 0.0;
+                        for rw in &rep_worlds {
+                            if (rw.opp_mask & sc_bit) != 0 {
+                                continue;
+                            }
+                            let spts = settle_knock_fast(k_dw, k_melds, rw.opp_mask);
+                            let kwp = eq.signed_points_equity_to_target(
+                                v.score[0],
+                                v.score[1],
+                                v.target_score,
+                                v.dealer,
+                                v.me,
+                                spts,
+                            );
+                            sw += rw.weight;
+                            kobj += rw.weight * plan_objective(kwp, spts as f64, match_equity);
+                        }
+                        if sw > 1e-12 && (kobj / sw) > best_obj {
+                            choose_knock = true;
+                        }
+                    }
+
+                    if choose_knock {
+                        let (kc, k_dw, k_melds) = opt_knock.unwrap();
+                        tt_stock_disc_cache[sc_u] = kc as i8;
+                        stock_opts[sc_u].push(StockCardOption {
+                            knock_info: Some((k_dw, k_melds)),
+                            encoded_plan: None,
+                        });
+                    } else {
+                        stock_opts[sc_u].push(StockCardOption {
+                            knock_info: None,
+                            encoded_plan: Some(enc_stock[start_row + best_j].clone()),
+                        });
+                    }
                 }
             }
             let shared_stt = Arc::new(stock_opts);
             for pp in &mut out_plans {
                 if pp.plan.root_action == Action::Stock && pp.knock_info.is_none() {
                     pp.stock_tt = Some(shared_stt.clone());
+                    pp.stock_best_disc = Some(tt_stock_disc_cache);
                 }
             }
         }
@@ -1115,6 +1215,10 @@ struct BatchAccum {
     bin_pts: Vec<[f64; DW_BINS]>,
     bin_uc: Vec<[f64; DW_BINS]>,
     bin_gin: Vec<[f64; DW_BINS]>,
+    /// Phase 4C world-conditional `TwoTowerValueNet` per-bin sums for zero-bias relative fusion!
+    bin_tt_w: Vec<[f64; DW_BINS]>,
+    bin_tt_wp: Vec<[f64; DW_BINS]>,
+    bin_tt_pts: Vec<[f64; DW_BINS]>,
 }
 
 impl BatchAccum {
@@ -1140,6 +1244,9 @@ impl BatchAccum {
             bin_pts: vec![[0.0; DW_BINS]; m],
             bin_uc: vec![[0.0; DW_BINS]; m],
             bin_gin: vec![[0.0; DW_BINS]; m],
+            bin_tt_w: vec![[0.0; DW_BINS]; m],
+            bin_tt_wp: vec![[0.0; DW_BINS]; m],
+            bin_tt_pts: vec![[0.0; DW_BINS]; m],
         }
     }
 
@@ -1172,16 +1279,22 @@ impl BatchAccum {
                 self.bin_pts[i][b] += other.bin_pts[i][b];
                 self.bin_uc[i][b] += other.bin_uc[i][b];
                 self.bin_gin[i][b] += other.bin_gin[i][b];
+                self.bin_tt_w[i][b] += other.bin_tt_w[i][b];
+                self.bin_tt_wp[i][b] += other.bin_tt_wp[i][b];
+                self.bin_tt_pts[i][b] += other.bin_tt_pts[i][b];
             }
         }
     }
 
-    /// Computes exact post-merge global Radon-Nikodym weighted averages across all threads (Audit #6).
+    /// Computes exact post-merge global Radon-Nikodym weighted averages across all threads (Audit #6),
+    /// plus zero-bias per-policy relative world-conditional `TwoTowerValueNet` fusion when active!
     fn resolve_global_means(
         &self,
         info: &PublicInfo,
+        prepped: &[PlanPrepared],
         use_neural: bool,
         rn_exponent: f64,
+        tt_blend: f64,
         legal_knock: u8,
     ) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, f64, f64) {
         let m = self.sum_wp.len();
@@ -1220,23 +1333,70 @@ impl BatchAccum {
         let mut pts = vec![0.0f64; m];
         let mut uc = vec![0.0f64; m];
         let mut gin = vec![0.0f64; m];
+        let mut tt_wp = vec![None; m];
+        let mut tt_pts = vec![None; m];
         for i in 0..m {
             let mut swp = 0.0;
             let mut spts = 0.0;
             let mut suc = 0.0;
             let mut sgin = 0.0;
+            let mut stw = 0.0;
+            let mut stwp = 0.0;
+            let mut stpts = 0.0;
             for b in 0..DW_BINS {
                 let r = ratios[b];
                 swp += r * self.bin_wp[i][b];
                 spts += r * self.bin_pts[i][b];
                 suc += r * self.bin_uc[i][b];
                 sgin += r * self.bin_gin[i][b];
+                stw += r * self.bin_tt_w[i][b];
+                stwp += r * self.bin_tt_wp[i][b];
+                stpts += r * self.bin_tt_pts[i][b];
             }
             wp[i] = swp * inv;
             pts[i] = spts * inv;
             uc[i] = suc * inv;
             gin[i] = sgin * inv;
+            if stw > 1e-6 {
+                tt_wp[i] = Some(stwp / stw);
+                tt_pts[i] = Some(stpts / stw);
+            }
         }
+
+        // Zero-bias per-policy relative world-conditional TwoTowerValueNet fusion!
+        // Ranks every non-knock Disc / Take->Disc / Stock plan using exact E_{w~belief}[TwoTower(p,w)]
+        // while preserving exact Knock-vs-Continue & GinHunt/FastKnock continuation calibration!
+        if use_neural && tt_blend > 0.0 && tt_blend < 0.999 {
+            let a = tt_blend.clamp(0.0, 0.85);
+            for pol in [
+                ContKnockPolicy::Balanced,
+                ContKnockPolicy::GinHunt,
+                ContKnockPolicy::FastKnock,
+            ] {
+                let idxs: Vec<usize> = (0..m)
+                    .filter(|&i| {
+                        prepped[i].plan.cont_policy == pol
+                            && prepped[i].knock_info.is_none()
+                            && tt_wp[i].is_some()
+                    })
+                    .collect();
+                if idxs.len() < 2 {
+                    continue;
+                }
+                let k = idxs.len() as f64;
+                let mean_r_wp: f64 = idxs.iter().map(|&i| wp[i]).sum::<f64>() / k;
+                let mean_t_wp: f64 = idxs.iter().map(|&i| tt_wp[i].unwrap()).sum::<f64>() / k;
+                let mean_r_pts: f64 = idxs.iter().map(|&i| pts[i]).sum::<f64>() / k;
+                let mean_t_pts: f64 = idxs.iter().map(|&i| tt_pts[i].unwrap()).sum::<f64>() / k;
+                for &i in &idxs {
+                    let adj_wp = (tt_wp[i].unwrap() - mean_t_wp + mean_r_wp).clamp(0.001, 0.999);
+                    let adj_pts = tt_pts[i].unwrap() - mean_t_pts + mean_r_pts;
+                    wp[i] = (1.0 - a) * wp[i] + a * adj_wp;
+                    pts[i] = (1.0 - a) * pts[i] + a * adj_pts;
+                }
+            }
+        }
+
         (wp, pts, uc, gin, adj_opp_dw * inv, adj_opp_knock * inv)
     }
 }
@@ -1250,6 +1410,11 @@ fn plan_objective(wp: f64, pts: f64, match_equity: bool) -> f64 {
     }
 }
 
+/// Evaluates a plan on a single world, returning `(wp, pts, uc, gin, optional_tt_wp_pts)`.
+/// - When `two_tower_blend >= 0.999`: Pure Two-Tower leaf (skips rollouts completely!).
+/// - When `0.0 < two_tower_blend < 0.999`: Runs exact multi-policy rollout AND computes world-conditional
+///   `TwoTowerValueNet::eval_pair` separately so `resolve_global_means` can apply zero-bias per-policy
+///   relative world-conditional fusion without distorting `Knock` vs `Continue` or `GinHunt`!
 #[inline]
 fn eval_plan_on_world_tt(
     v: &PlayerView,
@@ -1261,95 +1426,57 @@ fn eval_plan_on_world_tt(
     eq_lut: Option<&[f64; PTS_BINS]>,
     cfg: &SearchConfig,
     eq: &MatchEquity,
-) -> (f64, f64, f64, f64) {
+) -> (f64, f64, f64, f64, Option<(f64, f64)>) {
     // 1. Exact wall endgame (`stock <= 6`) or exact knock showdown (`knock_info.is_some()`):
     if (cfg.use_endgame && v.stock_count <= 6) || cand.knock_info.is_some() {
         let (wp, pts, uc, gin) = eval_plan_on_world(v, info, cand, world, cfg, eq);
-        return (wp, pts, if uc { 1.0 } else { 0.0 }, if gin { 1.0 } else { 0.0 });
+        return (wp, pts, if uc { 1.0 } else { 0.0 }, if gin { 1.0 } else { 0.0 }, None);
     }
 
     let alpha = cfg.two_tower_blend.clamp(0.0, 1.0);
+    let mut tt_pair: Option<(f64, f64, f64)> = None;
     if alpha > 0.0 {
         if let (Some(tt), Some(ew), Some(lut)) = (two_tower, enc_world, eq_lut) {
             if let Some(ref ep) = cand.encoded_plan {
-                let (tt_wp, tt_pts, tt_gin) = tt.eval_pair(ep, ew, v.knock_limit, lut);
-                if alpha >= 0.999 {
-                    return (tt_wp, tt_pts, 0.0, tt_gin);
-                }
-                let (r_wp, r_pts, r_uc, r_gin) = eval_plan_on_world(v, info, cand, world, cfg, eq);
-                let g = if r_gin { 1.0 } else { 0.0 };
-                let u = if r_uc { 1.0 } else { 0.0 };
-                return (
-                    alpha * tt_wp + (1.0 - alpha) * r_wp,
-                    alpha * tt_pts + (1.0 - alpha) * r_pts,
-                    u,
-                    alpha * tt_gin + (1.0 - alpha) * g,
-                );
-            }
-            if let Some(ref stt) = cand.stock_tt {
+                tt_pair = Some(tt.eval_pair(ep, ew, v.knock_limit, lut));
+            } else if let Some(ref stt) = cand.stock_tt {
                 if world.stock_len > 0 {
                     let sc = world.stock[0] as usize;
-                    let opts = &stt[sc];
-                    if !opts.is_empty() {
-                        let mut best_obj = f64::NEG_INFINITY;
-                        let mut tt_wp = 0.5;
-                        let mut tt_pts = 0.0;
-                        let mut tt_uc = 0.0;
-                        let mut tt_gin = 0.0;
-                        for opt in opts {
-                            let (owp, opts_v, ouc, ogin) = if let Some((k_dw, ref k_melds)) = opt.knock_info {
-                                let signed_pts = settle_knock_fast(k_dw, k_melds, world.opp_mask);
-                                let wp = eq.signed_points_equity_to_target(
-                                    v.score[0],
-                                    v.score[1],
-                                    v.target_score,
-                                    v.dealer,
-                                    v.me,
-                                    signed_pts,
-                                );
-                                let is_gin = k_dw == 0;
-                                let is_uc = !is_gin && signed_pts < 0;
-                                (
-                                    wp,
-                                    signed_pts as f64,
-                                    if is_uc { 1.0 } else { 0.0 },
-                                    if is_gin { 1.0 } else { 0.0 },
-                                )
-                            } else if let Some(ref ep) = opt.encoded_plan {
-                                let (w, p, g) = tt.eval_pair(ep, ew, v.knock_limit, lut);
-                                (w, p, 0.0, g)
-                            } else {
-                                continue;
-                            };
-                            let obj = plan_objective(owp, opts_v, cfg.match_equity);
-                            if obj > best_obj {
-                                best_obj = obj;
-                                tt_wp = owp;
-                                tt_pts = opts_v;
-                                tt_uc = ouc;
-                                tt_gin = ogin;
-                            }
+                    if let Some(opt) = stt[sc].first() {
+                        if let Some((k_dw, ref k_melds)) = opt.knock_info {
+                            let signed_pts = settle_knock_fast(k_dw, k_melds, world.opp_mask);
+                            let wp = eq.signed_points_equity_to_target(
+                                v.score[0],
+                                v.score[1],
+                                v.target_score,
+                                v.dealer,
+                                v.me,
+                                signed_pts,
+                            );
+                            tt_pair = Some((wp, signed_pts as f64, if k_dw == 0 { 1.0 } else { 0.0 }));
+                        } else if let Some(ref ep) = opt.encoded_plan {
+                            tt_pair = Some(tt.eval_pair(ep, ew, v.knock_limit, lut));
                         }
-                        if alpha >= 0.999 {
-                            return (tt_wp, tt_pts, tt_uc, tt_gin);
-                        }
-                        let (r_wp, r_pts, r_uc, r_gin) = eval_plan_on_world(v, info, cand, world, cfg, eq);
-                        let g = if r_gin { 1.0 } else { 0.0 };
-                        let u = if r_uc { 1.0 } else { 0.0 };
-                        return (
-                            alpha * tt_wp + (1.0 - alpha) * r_wp,
-                            alpha * tt_pts + (1.0 - alpha) * r_pts,
-                            alpha * tt_uc + (1.0 - alpha) * u,
-                            alpha * tt_gin + (1.0 - alpha) * g,
-                        );
                     }
                 }
             }
         }
     }
 
+    if alpha >= 0.999 {
+        if let Some((tt_wp, tt_pts, tt_gin)) = tt_pair {
+            return (tt_wp, tt_pts, 0.0, tt_gin, None);
+        }
+    }
+
     let (wp, pts, uc, gin) = eval_plan_on_world(v, info, cand, world, cfg, eq);
-    (wp, pts, if uc { 1.0 } else { 0.0 }, if gin { 1.0 } else { 0.0 })
+    (
+        wp,
+        pts,
+        if uc { 1.0 } else { 0.0 },
+        if gin { 1.0 } else { 0.0 },
+        tt_pair.map(|(w, p, _)| (w, p)),
+    )
 }
 
 fn eval_batch(
@@ -1493,7 +1620,7 @@ fn eval_batch(
                 acc.bin_opp_knock[dbin] += ww;
             }
 
-            let (wp0, pts0, uc0, gin0) = eval_plan_on_world_tt(
+            let (wp0, pts0, uc0, gin0, tt0) = eval_plan_on_world_tt(
                 v,
                 info,
                 &cands[0],
@@ -1515,9 +1642,14 @@ fn eval_batch(
             acc.bin_uc[0][dbin] += ww * uc0;
             acc.sum_gin[0] += ww * gin0;
             acc.bin_gin[0][dbin] += ww * gin0;
+            if let Some((twp, tpts)) = tt0 {
+                acc.bin_tt_w[0][dbin] += ww;
+                acc.bin_tt_wp[0][dbin] += ww * twp;
+                acc.bin_tt_pts[0][dbin] += ww * tpts;
+            }
 
             for i in 1..m {
-                let (wp, pts, uc, gin) = eval_plan_on_world_tt(
+                let (wp, pts, uc, gin, tti) = eval_plan_on_world_tt(
                     v,
                     info,
                     &cands[i],
@@ -1540,6 +1672,11 @@ fn eval_batch(
                 acc.bin_uc[i][dbin] += ww * uc;
                 acc.sum_gin[i] += ww * gin;
                 acc.bin_gin[i][dbin] += ww * gin;
+                if let Some((twp, tpts)) = tti {
+                    acc.bin_tt_w[i][dbin] += ww;
+                    acc.bin_tt_wp[i][dbin] += ww * twp;
+                    acc.bin_tt_pts[i][dbin] += ww * tpts;
+                }
                 acc.diff_s1[i] += d;
                 acc.diff_s2[i] += d * d;
             }
@@ -1816,8 +1953,14 @@ pub fn search_best_move(
         let b1 = eval_batch(v, &info, &all_prepped, s1_worlds, seed, cfg, two_tower_net.as_deref());
         total_worlds += b1.n_worlds;
 
-        let (mut s1_wp, mut s1_pts, _, _, _, _) =
-            b1.resolve_global_means(&info, cfg.use_neural, cfg.rn_exponent, legal_knock);
+        let (mut s1_wp, mut s1_pts, _, _, _, _) = b1.resolve_global_means(
+            &info,
+            &all_prepped,
+            cfg.use_neural,
+            cfg.rn_exponent,
+            cfg.two_tower_blend,
+            legal_knock,
+        );
         if cfg.use_neural && eff_value_blend > 0.0 {
             apply_relative_neural_fusion(&all_prepped, &mut s1_wp, &mut s1_pts, eff_value_blend);
         }
@@ -1954,7 +2097,14 @@ pub fn search_best_move(
 
     // Audit #6: Exact post-merge global Radon-Nikodym weighted averages across ALL threads!
     let (mut fused_wp, mut fused_pts, global_uc, global_gin, opp_est_dw, opp_knock_threat) =
-        accum.resolve_global_means(&info, cfg.use_neural, cfg.rn_exponent, legal_knock);
+        accum.resolve_global_means(
+            &info,
+            &prepped,
+            cfg.use_neural,
+            cfg.rn_exponent,
+            cfg.two_tower_blend,
+            legal_knock,
+        );
     if cfg.use_neural && eff_value_blend > 0.0 {
         apply_relative_neural_fusion(&prepped, &mut fused_wp, &mut fused_pts, eff_value_blend);
     }

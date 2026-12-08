@@ -315,6 +315,36 @@ impl TwoTowerValueNet {
         w.flush()
     }
 
+    /// Saves a compact per-row symmetric `i8`-quantized checkpoint (`GINTW002`, ~0.44 MB — 3.9× smaller!).
+    pub fn save_quantized_i8<P: AsRef<Path>>(&self, path: P) -> std::io::Result<()> {
+        if let Some(parent) = path.as_ref().parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut w = BufWriter::new(File::create(path)?);
+        w.write_all(b"GINTW002")?;
+        let write_qmlp = |wr: &mut BufWriter<File>, mlp: &Mlp| -> std::io::Result<()> {
+            wr.write_all(&(mlp.layers.len() as u32).to_le_bytes())?;
+            for l in &mlp.layers {
+                wr.write_all(&(l.in_dim as u32).to_le_bytes())?;
+                wr.write_all(&(l.out_dim as u32).to_le_bytes())?;
+                wr.write_all(&[if l.residual { 1u8 } else { 0u8 }])?;
+                let (q, sc) = crate::nn::quantize_row_major_i8(&l.w, l.out_dim, l.in_dim);
+                for &s in &sc { wr.write_all(&s.to_le_bytes())?; }
+                let raw: Vec<u8> = q.into_iter().map(|v| v as u8).collect();
+                wr.write_all(&raw)?;
+                for &v in &l.b { wr.write_all(&v.to_le_bytes())?; }
+            }
+            Ok(())
+        };
+        write_qmlp(&mut w, &self.plan_tower)?;
+        write_qmlp(&mut w, &self.world_tower)?;
+        // Keep small bilinear head [25x64 = 1600 floats] in exact f32 (~6.4 KB) for zero head error!
+        for &v in &self.w_int { w.write_all(&v.to_le_bytes())?; }
+        for &v in &self.w_direct { w.write_all(&v.to_le_bytes())?; }
+        for &v in &self.b_int { w.write_all(&v.to_le_bytes())?; }
+        w.flush()
+    }
+
     pub fn load<P: AsRef<Path>>(path: P) -> std::io::Result<Self> {
         let mut r = BufReader::new(File::open(path)?);
         Self::load_reader(&mut r)
@@ -328,12 +358,16 @@ impl TwoTowerValueNet {
     fn load_reader<R: Read>(r: &mut R) -> std::io::Result<Self> {
         let mut magic = [0u8; 8];
         r.read_exact(&mut magic)?;
-        if &magic != b"GINTW001" {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "bad GINTW001 magic",
-            ));
-        }
+        let quantized = match &magic {
+            b"GINTW001" => false,
+            b"GINTW002" => true,
+            _ => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "bad GINTW001/GINTW002 magic",
+                ));
+            }
+        };
         let read_u32 = |rd: &mut R| -> std::io::Result<u32> {
             let mut b = [0u8; 4];
             rd.read_exact(&mut b)?;
@@ -348,6 +382,11 @@ impl TwoTowerValueNet {
             }
             Ok(out)
         };
+        let read_i8s = |rd: &mut R, n: usize| -> std::io::Result<Vec<i8>> {
+            let mut raw = vec![0u8; n];
+            rd.read_exact(&mut raw)?;
+            Ok(raw.into_iter().map(|v| v as i8).collect())
+        };
         let read_mlp = |rd: &mut R| -> std::io::Result<Mlp> {
             let n_layers = read_u32(rd)? as usize;
             let mut layers = Vec::with_capacity(n_layers);
@@ -356,15 +395,17 @@ impl TwoTowerValueNet {
                 let out_dim = read_u32(rd)? as usize;
                 let mut fl = [0u8; 1];
                 rd.read_exact(&mut fl)?;
-                let w = read_f32s(rd, in_dim * out_dim)?;
-                let b = read_f32s(rd, out_dim)?;
-                layers.push(Linear {
-                    in_dim,
-                    out_dim,
-                    w,
-                    b,
-                    residual: fl[0] != 0,
-                });
+                let residual = fl[0] != 0;
+                if quantized {
+                    let scales = read_f32s(rd, out_dim)?;
+                    let q = read_i8s(rd, in_dim * out_dim)?;
+                    let b = read_f32s(rd, out_dim)?;
+                    layers.push(Linear::from_quantized_i8(in_dim, out_dim, &q, scales, b, residual));
+                } else {
+                    let w = read_f32s(rd, in_dim * out_dim)?;
+                    let b = read_f32s(rd, out_dim)?;
+                    layers.push(Linear::from_parts(in_dim, out_dim, w, b, residual));
+                }
             }
             Ok(Mlp { layers })
         };
