@@ -42,7 +42,8 @@ impl Timer {
 }
 
 use crate::belief::{
-    sample_worlds_mcmc, MatchOpponentProfile, OppArchetype, PublicInfo, World,
+    enumerate_worlds_exact, sample_worlds_mcmc, MatchOpponentProfile, OppArchetype, PublicInfo,
+    World,
 };
 use crate::belief_net::{dw_to_bin, get_global_belief_ensemble, DW_BINS};
 use crate::cards::{analyze_mask, deadwood_mask, Rng};
@@ -54,6 +55,7 @@ use crate::eval::{
 };
 use crate::game::{settle_knock_fast, Action, FastState, LogKind, Phase, PlayerView, ResultKind};
 use crate::nn::{sigmoid, Mlp};
+use crate::seq_belief::{get_global_seq_belief_net, SeqBeliefNet};
 use crate::value_net::{
     extract_value_features, forward_batch_value_ensemble, get_global_value_ensemble,
     SecondOrderInfo, VALUE_IN, VALUE_OUT,
@@ -84,6 +86,8 @@ pub struct SearchConfig {
     /// Optional multi-model ensemble overrides (takes precedence over single-model override when non-empty!).
     pub belief_ensemble_override: Option<Vec<Arc<Mlp>>>,
     pub value_ensemble_override: Option<Vec<Arc<Mlp>>>,
+    /// Optional Phase 4B Causal Sequence BeliefNet override.
+    pub seq_belief_override: Option<Arc<SeqBeliefNet>>,
     pub weights: ApexWeights,
 }
 
@@ -110,6 +114,7 @@ impl SearchConfig {
             value_net_override: None,
             belief_ensemble_override: None,
             value_ensemble_override: None,
+            seq_belief_override: None,
             weights: ApexWeights::default(),
         }
     }
@@ -137,6 +142,7 @@ impl SearchConfig {
             value_net_override: None,
             belief_ensemble_override: None,
             value_ensemble_override: None,
+            seq_belief_override: None,
             weights: ApexWeights::default(),
         }
     }
@@ -163,6 +169,7 @@ impl SearchConfig {
             value_net_override: None,
             belief_ensemble_override: None,
             value_ensemble_override: None,
+            seq_belief_override: None,
             weights: ApexWeights::default(),
         }
     }
@@ -189,6 +196,7 @@ impl SearchConfig {
             value_net_override: None,
             belief_ensemble_override: None,
             value_ensemble_override: None,
+            seq_belief_override: None,
             weights: ApexWeights::default(),
         }
     }
@@ -215,6 +223,7 @@ impl SearchConfig {
             value_net_override: None,
             belief_ensemble_override: None,
             value_ensemble_override: None,
+            seq_belief_override: None,
             weights: ApexWeights::default(),
         }
     }
@@ -241,6 +250,7 @@ impl SearchConfig {
             value_net_override: None,
             belief_ensemble_override: None,
             value_ensemble_override: None,
+            seq_belief_override: None,
             weights: ApexWeights::default(),
         }
     }
@@ -267,6 +277,7 @@ impl SearchConfig {
             value_net_override: None,
             belief_ensemble_override: None,
             value_ensemble_override: None,
+            seq_belief_override: None,
             weights: ApexWeights::default(),
         }
     }
@@ -980,7 +991,11 @@ impl BatchAccum {
         let m = self.sum_wp.len();
         let mut ratios = [1.0f64; DW_BINS];
         let eff_rn = if use_neural {
-            rn_exponent * (legal_knock.min(10) as f64 / 10.0)
+            if info.seq_belief_active {
+                rn_exponent
+            } else {
+                rn_exponent * (legal_knock.min(10) as f64 / 10.0)
+            }
         } else {
             0.0
         };
@@ -1062,6 +1077,56 @@ fn eval_batch(
 
     let stratify_stock = matches!(v.phase, Phase::Draw | Phase::First) || v.stock_count <= 6;
     let legal_knock = v.knock_limit.min(10);
+
+    // Phase 4B Late-Game Exact Opponent-Hand Enumeration (`stock <= 4`, `C(unseen, stock) <= 1001`)!
+    // Evaluates EVERY legal opponent hand with exact Boltzmann weights (zero Monte Carlo noise!).
+    if cfg.use_endgame && v.stock_count <= 4 {
+        let mut ex_rng = Rng::from_seed(base_seed ^ 0xE7AC_7000);
+        if let Some(exact_worlds) = enumerate_worlds_exact(info, stratify_stock, &mut ex_rng) {
+            let mut acc = BatchAccum::new(m);
+            for world in &exact_worlds {
+                let ww = world.weight;
+                let reg = world.archetype as usize;
+                let dbin = dw_to_bin(world.opp_dw);
+                acc.n_worlds += 1;
+                acc.sum_w += ww;
+                acc.regime_w[reg] += ww;
+                acc.sum_opp_dw += ww * (world.opp_dw as f64);
+                acc.bin_w[dbin] += ww;
+                acc.bin_opp_dw[dbin] += ww * (world.opp_dw as f64);
+                if world.opp_dw <= legal_knock {
+                    acc.sum_opp_knock += ww;
+                    acc.bin_opp_knock[dbin] += ww;
+                }
+                let (wp0, pts0, uc0, gin0) = eval_plan_on_world(v, info, &cands[0], world, cfg, eq);
+                let obj0 = plan_objective(wp0, pts0, cfg.match_equity);
+                acc.sum_wp[0] += ww * wp0;
+                acc.sum_pts[0] += ww * pts0;
+                acc.sum_wp2[0] += (ww * wp0) * (ww * wp0);
+                acc.regime_wp[0][reg] += ww * wp0;
+                acc.bin_wp[0][dbin] += ww * wp0;
+                acc.bin_pts[0][dbin] += ww * pts0;
+                if uc0 { acc.sum_uc[0] += ww; acc.bin_uc[0][dbin] += ww; }
+                if gin0 { acc.sum_gin[0] += ww; acc.bin_gin[0][dbin] += ww; }
+                for i in 1..m {
+                    let (wp, pts, uc, gin) = eval_plan_on_world(v, info, &cands[i], world, cfg, eq);
+                    let obj = plan_objective(wp, pts, cfg.match_equity);
+                    let d = ww * (obj - obj0);
+                    acc.sum_wp[i] += ww * wp;
+                    acc.sum_pts[i] += ww * pts;
+                    acc.sum_wp2[i] += (ww * wp) * (ww * wp);
+                    acc.regime_wp[i][reg] += ww * wp;
+                    acc.bin_wp[i][dbin] += ww * wp;
+                    acc.bin_pts[i][dbin] += ww * pts;
+                    if uc { acc.sum_uc[i] += ww; acc.bin_uc[i][dbin] += ww; }
+                    if gin { acc.sum_gin[i] += ww; acc.bin_gin[i][dbin] += ww; }
+                    acc.diff_s1[i] += d;
+                    acc.diff_s2[i] += d * d;
+                }
+            }
+            return acc;
+        }
+    }
 
     let run_chunk = |count: usize, start_w_idx: usize, seed: u64| -> BatchAccum {
         let mut rng = Rng::from_seed(seed);
@@ -1161,6 +1226,19 @@ fn eval_batch(
     }
 }
 
+fn resolve_seq_belief_net(cfg: &SearchConfig) -> Option<Arc<SeqBeliefNet>> {
+    if !cfg.use_neural {
+        return None;
+    }
+    if cfg.belief_ensemble_override.is_some() || cfg.belief_net_override.is_some() {
+        return cfg.seq_belief_override.clone();
+    }
+    if let Some(ref ov) = cfg.seq_belief_override {
+        return Some(ov.clone());
+    }
+    get_global_seq_belief_net()
+}
+
 fn resolve_belief_nets(cfg: &SearchConfig) -> Vec<Arc<Mlp>> {
     if !cfg.use_neural {
         return Vec::new();
@@ -1231,9 +1309,14 @@ pub fn search_best_move(
     let all_plans = build_plans(v, cfg.eval_all_candidates);
     let endgame_active = cfg.use_endgame && v.stock_count <= 6;
 
-    let belief_nets = resolve_belief_nets(cfg);
+    let seq_belief_net = resolve_seq_belief_net(cfg);
+    let belief_nets = if seq_belief_net.is_some() {
+        Vec::new()
+    } else {
+        resolve_belief_nets(cfg)
+    };
     let value_nets = resolve_value_nets(cfg);
-    let neural_active = !belief_nets.is_empty() || !value_nets.is_empty();
+    let neural_active = seq_belief_net.is_some() || !belief_nets.is_empty() || !value_nets.is_empty();
 
     if all_plans.is_empty() {
         return SearchResult {
@@ -1316,7 +1399,11 @@ pub fn search_best_move(
         }
     }
 
-    let info = PublicInfo::derive_with_nets(v, profile, &belief_nets);
+    let info = if let Some(ref sbn) = seq_belief_net {
+        PublicInfo::derive_with_seq_net(v, profile, sbn)
+    } else {
+        PublicInfo::derive_with_nets(v, profile, &belief_nets)
+    };
     let mut total_worlds = 0usize;
 
     // Prepare ALL candidate plans ONCE using batched AMX ApexValueNet inference (including Stock Expectimax)!
@@ -1409,7 +1496,7 @@ pub fn search_best_move(
     total_worlds += accum.n_worlds;
 
     for extra in 0..cfg.max_extra_batches {
-        if m <= 1 || cfg.extra_batch_worlds == 0 {
+        if m <= 1 || cfg.extra_batch_worlds == 0 || (cfg.use_endgame && v.stock_count <= 4) {
             break;
         }
         let sw = accum.sum_w.max(1e-12);

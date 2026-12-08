@@ -14,14 +14,19 @@ use gin_house::belief::{MatchOpponentProfile, OppArchetype, PublicInfo};
 use gin_house::belief_net::{
     dw_to_bin, get_global_belief_ensemble, set_global_belief_ensemble, BELIEF_IN,
 };
-use gin_house::cards::{deadwood_mask, Rng};
-use gin_house::eval::{apex_rollout_action, ApexWeights};
-use gin_house::game::{Action, FastState, GameState, Phase};
+use gin_house::cards::{card_pts, deadwood_mask, melds3_mask, Rng};
+use gin_house::eval::{apex_rollout_action, best_discard_11_top_k, ApexWeights};
+use gin_house::game::{Action, FastState, GameState, Phase, ResultKind};
 use gin_house::legacy_bot::{original_house_move, plus_policy_action};
 use gin_house::nn::Mlp;
-use gin_house::search::{search_best_move, SearchConfig};
+use gin_house::search::{extract_my_second_order, search_best_move, SearchConfig};
 use gin_house::seq_belief::{
-    extract_seq_belief_static, extract_seq_tokens, ground_truth_danger_mask, MAX_SEQ_LEN,
+    extract_seq_belief_static, extract_seq_tokens, ground_truth_danger_mask,
+    load_global_seq_belief_net, MAX_SEQ_LEN,
+};
+use gin_house::two_tower_value::{
+    extract_plan_features, extract_world_features, signed_pts_to_bin, DIRECT_DIM, PLAN_IN,
+    PTS_BINS, WORLD_IN,
 };
 use gin_house::value_net::set_global_value_ensemble;
 
@@ -260,8 +265,282 @@ fn generate_search_belief_hands(n_hands: usize, seed: u64) -> Vec<SeqBeliefRecor
     all
 }
 
+struct TwoTowerValueRecord {
+    plan_x: [f32; PLAN_IN],
+    world_x: [f32; WORLD_IN],
+    direct: [f32; DIRECT_DIM],
+    target_dist: [f32; PTS_BINS],
+    target_pts: f32,
+    group_id: u32,
+}
+
+fn write_value_records(path: &str, records: &[TwoTowerValueRecord]) -> std::io::Result<()> {
+    if let Some(parent) = Path::new(path).parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let mut w = BufWriter::with_capacity(4 * 1024 * 1024, File::create(path)?);
+    w.write_all(b"T4VAL001")?;
+    w.write_all(&(records.len() as u32).to_le_bytes())?;
+    for r in records {
+        for &v in &r.plan_x { w.write_all(&v.to_le_bytes())?; }
+        for &v in &r.world_x { w.write_all(&v.to_le_bytes())?; }
+        for &v in &r.direct { w.write_all(&v.to_le_bytes())?; }
+        for &v in &r.target_dist { w.write_all(&v.to_le_bytes())?; }
+        w.write_all(&r.target_pts.to_le_bytes())?;
+        w.write_all(&r.group_id.to_le_bytes())?;
+    }
+    w.flush()
+}
+
+/// Evaluates a candidate post-discard state (`Action::Disc { c, knock: false }`) across `K` CRN stock shuffles
+/// against `opp_mask` using calibrated Phase 4B rollout playouts, returning `(bin_dist[25], mean_pts)`.
+fn eval_candidate_crn_rollouts(
+    v: &gin_house::game::PlayerView,
+    opp_mask: u64,
+    stock_perms: &[Vec<u8>],
+    disc_c: u8,
+    w: &ApexWeights,
+) -> ([f32; PTS_BINS], f32) {
+    let mut dist = [0.0f32; PTS_BINS];
+    let mut pts_sum = 0.0f64;
+    let k = stock_perms.len().max(1);
+    let me = v.me;
+    for sp in stock_perms {
+        let mut st = FastState::from_view_and_world(v, opp_mask, sp);
+        st.apply(Action::Disc { c: disc_c, knock: false });
+        let mut guard = 0;
+        while st.phase != Phase::Over && guard < 180 {
+            guard += 1;
+            let a = if st.turn == me {
+                apex_rollout_action(&st, v.score[0], v.score[1], OppArchetype::BalancedExpert, w)
+            } else {
+                apex_rollout_action(&st, v.score[1], v.score[0], OppArchetype::BalancedExpert, w)
+            };
+            st.apply(a);
+        }
+        let signed = if let Some(res) = st.result {
+            if res.kind == ResultKind::Void {
+                0
+            } else if res.winner == me {
+                res.points
+            } else {
+                -res.points
+            }
+        } else {
+            0
+        };
+        dist[signed_pts_to_bin(signed)] += 1.0 / (k as f32);
+        pts_sum += signed as f64;
+    }
+    (dist, (pts_sum / k as f64) as f32)
+}
+
+/// Generates Phase 4C Off-Policy Multi-Candidate World-Conditional Two-Tower Value targets!
+/// Mixes 50% Standard + 50% Oklahoma (incl. Ace=0), evaluates 4 candidate discards (top-3 + 1 exploratory
+/// suboptimal discard) per decision under K=6 CRN stock shuffles against exact opponent hand!
+fn generate_two_tower_value_data(
+    n_hands: usize,
+    use_search_play: bool,
+    seed: u64,
+) -> Vec<TwoTowerValueRecord> {
+    let n_threads = thread::available_parallelism().map(|n| n.get()).unwrap_or(8);
+    let w = ApexWeights::default();
+    let partials: Vec<Vec<TwoTowerValueRecord>> = thread::scope(|s| {
+        let mut handles = Vec::new();
+        for t in 0..n_threads {
+            let start = t * n_hands / n_threads;
+            let end = (t + 1) * n_hands / n_threads;
+            handles.push(s.spawn(move || {
+                let mut rng = Rng::from_seed(seed ^ ((t as u64).wrapping_mul(0x9e3779b97f4a7c15)));
+                let mut out = Vec::with_capacity((end - start) * 16);
+                let prof = MatchOpponentProfile::default();
+                let mut cfg = SearchConfig::self_play_gen();
+                cfg.stage1_worlds = 80;
+                cfg.stage2_worlds = 220;
+                let mut local_gid = ((t as u32) << 24) + 1;
+
+                for h_idx in start..end {
+                    let ok = (h_idx & 1) == 1;
+                    let target = if (h_idx % 3) == 0 { 250 } else { 100 };
+                    let score = [
+                        rng.gen_range(target as usize - 10) as i32,
+                        rng.gen_range(target as usize - 10) as i32,
+                    ];
+                    let dealer = (h_idx % 2) as u8;
+                    let mut g = if ok {
+                        GameState::deal_random_oklahoma(&mut rng, dealer)
+                    } else {
+                        GameState::deal_random(&mut rng, dealer)
+                    };
+                    let mut guard = 0;
+                    while g.phase != Phase::Over && guard < 160 {
+                        guard += 1;
+                        let p = g.turn;
+                        let opp = 1 - p;
+                        let v = g.view_with_target(p, score, target);
+
+                        // Sample ~35% of non-terminal Phase::Disc decisions (`stock > 4`)
+                        if g.phase == Phase::Disc && g.stock.len() > 4 && rng.next_f64() < (if use_search_play { 0.65 } else { 0.35 }) {
+                            let info = PublicInfo::derive_analytical_only(&v, &prof);
+                            let opp_mask = g.hands[opp as usize];
+                            let mut pile_mask = 0u64;
+                            for &pc in &v.pile {
+                                pile_mask |= 1u64 << pc;
+                            }
+
+                            let def_mult = w.def_base + w.def_stage_slope * info.stage as f64;
+                            let (top_c, top_dw, k_top) = best_discard_11_top_k(
+                                v.hand_mask,
+                                v.taken,
+                                info.seen_mask,
+                                info.known_opp_mask,
+                                info.opp_disc_mask,
+                                info.opp_decl_mask,
+                                info.stage,
+                                def_mult,
+                                &w,
+                                None,
+                                v.knock_limit,
+                            );
+
+                            // Collect up to 4 distinct legal non-Gin discards (top-3 + 1 exploratory random discard!)
+                            let mut cands: Vec<u8> = Vec::with_capacity(4);
+                            for j in 0..k_top {
+                                if top_dw[j] > 0 && !cands.contains(&top_c[j]) {
+                                    cands.push(top_c[j]);
+                                }
+                            }
+                            // Always add 1 exploratory/suboptimal legal discard so the net sees bad discards!
+                            let mut legal_other: Vec<u8> = Vec::with_capacity(11);
+                            for &hc in &v.hand {
+                                if hc as i8 != v.taken && !cands.contains(&hc) {
+                                    if deadwood_mask(v.hand_mask ^ (1u64 << hc)) > 0 {
+                                        legal_other.push(hc);
+                                    }
+                                }
+                            }
+                            if !legal_other.is_empty() {
+                                let exp_c = legal_other[rng.gen_range(legal_other.len())];
+                                cands.push(exp_c);
+                            }
+
+                            if cands.len() >= 2 {
+                                // Build K = 6 shared CRN stock permutations!
+                                let mut stock_perms: Vec<Vec<u8>> = Vec::with_capacity(6);
+                                for _ in 0..6 {
+                                    let mut sp = g.stock.clone();
+                                    rng.shuffle(&mut sp);
+                                    stock_perms.push(sp);
+                                }
+
+                                let base_s2 = extract_my_second_order(&v);
+                                let gid = local_gid;
+                                local_gid = local_gid.wrapping_add(1);
+
+                                for &dc in &cands {
+                                    let h10 = v.hand_mask ^ (1u64 << dc);
+                                    let pm_after = pile_mask | (1u64 << dc);
+                                    let mut s2 = base_s2;
+                                    s2.my_known_taken_mask &= !(1u64 << dc);
+                                    s2.just_discarded = Some(dc);
+
+                                    let mut plan_x = [0.0f32; PLAN_IN];
+                                    let mut world_x = [0.0f32; WORLD_IN];
+                                    let my_dw = extract_plan_features(
+                                        h10,
+                                        pm_after,
+                                        info.stage,
+                                        v.stock_count,
+                                        v.knock_limit,
+                                        &s2,
+                                        &mut plan_x,
+                                    );
+                                    let opp_dw = extract_world_features(
+                                        opp_mask,
+                                        pm_after,
+                                        info.known_opp_mask,
+                                        info.opp_disc_mask,
+                                        info.opp_takes,
+                                        info.stage,
+                                        v.stock_count,
+                                        v.knock_limit,
+                                        &mut world_x,
+                                    );
+                                    let fm = if melds3_mask(opp_mask, dc) { 1.0f32 } else { 0.0f32 };
+                                    let fl = if card_pts(dc) <= 3 && v.knock_limit >= 1 && opp_dw <= v.knock_limit + 7 {
+                                        1.0f32
+                                    } else {
+                                        0.0f32
+                                    };
+                                    let dw_diff = ((opp_dw as f32) - (my_dw as f32)) / 40.0;
+                                    let fg = if fm > 0.5 && opp_dw <= 12 { 1.0f32 } else { 0.0f32 };
+                                    let direct = [fm, fl, dw_diff, fg];
+
+                                    let (target_dist, target_pts) =
+                                        eval_candidate_crn_rollouts(&v, opp_mask, &stock_perms, dc, &w);
+                                    out.push(TwoTowerValueRecord {
+                                        plan_x,
+                                        world_x,
+                                        direct,
+                                        target_dist,
+                                        target_pts,
+                                        group_id: gid,
+                                    });
+                                }
+                            }
+                        }
+
+                        // Advance actual game (with 10% exploratory non-greedy discard in fast mode for state diversity!)
+                        let act = if use_search_play {
+                            search_best_move(&v, &prof, &cfg, rng.next_u64()).best_action
+                        } else if g.phase == Phase::Disc && rng.next_f64() < 0.10 {
+                            // Exploratory move among top-3 discards
+                            let st = FastState::from_view_and_world(&v, 0, &[]);
+                            let (tc, tdw, kt) = best_discard_11_top_k(
+                                v.hand_mask,
+                                v.taken,
+                                v.hand_mask | st.pile_mask,
+                                st.opp_taken_mask[opp as usize],
+                                st.opp_disc_mask[opp as usize],
+                                st.opp_decl_mask[opp as usize],
+                                st.stage(),
+                                w.def_base + w.def_stage_slope * st.stage() as f64,
+                                &w,
+                                None,
+                                v.knock_limit,
+                            );
+                            let pick = if kt > 1 { rng.gen_range(kt) } else { 0 };
+                            Action::Disc { c: tc[pick], knock: tdw[pick] == 0 }
+                        } else {
+                            let st = FastState::from_view_and_world(&v, 0, &[]);
+                            apex_rollout_action(&st, v.score[0], v.score[1], OppArchetype::BalancedExpert, &w)
+                        };
+                        if g.act(act).is_err() {
+                            break;
+                        }
+                    }
+                }
+                out
+            }));
+        }
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let total: usize = partials.iter().map(|v| v.len()).sum();
+    let mut all = Vec::with_capacity(total);
+    for mut p in partials {
+        all.append(&mut p);
+    }
+    all
+}
+
 fn load_models() {
     let dir = Path::new("models");
+    let seq_p = dir.join("seq_belief_tier4.bin");
+    if seq_p.exists() {
+        let _ = load_global_seq_belief_net(&seq_p);
+    }
     let mut b = Vec::new();
     for name in ["belief_apex.bin", "belief_ensemble_2.bin"] {
         let p = dir.join(name);
@@ -326,8 +605,32 @@ fn main() {
                 t1
             );
         }
+        "value-fast" => {
+            let recs = generate_two_tower_value_data(n_hands, false, seed);
+            let t1 = t0.elapsed().as_secs_f64();
+            write_value_records(out_path, &recs).expect("write value fast");
+            println!(
+                "[gin-gen-tier4] Wrote {} value-fast records to {} in {:.1}s ({:.1}s gen)",
+                recs.len(),
+                out_path,
+                t0.elapsed().as_secs_f64(),
+                t1
+            );
+        }
+        "value-search" => {
+            let recs = generate_two_tower_value_data(n_hands, true, seed);
+            let t1 = t0.elapsed().as_secs_f64();
+            write_value_records(out_path, &recs).expect("write value search");
+            println!(
+                "[gin-gen-tier4] Wrote {} value-search records to {} in {:.1}s ({:.1}s gen)",
+                recs.len(),
+                out_path,
+                t0.elapsed().as_secs_f64(),
+                t1
+            );
+        }
         _ => {
-            eprintln!("Usage: gin-gen-tier4 <belief-fast|belief-search> <n_hands> <out_path> [seed]");
+            eprintln!("Usage: gin-gen-tier4 <belief-fast|belief-search|value-fast|value-search> <n_hands> <out_path> [seed]");
             std::process::exit(1);
         }
     }

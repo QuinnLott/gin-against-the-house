@@ -21,6 +21,7 @@ use gin_house::json::Json;
 use gin_house::legacy_bot::original_house_move;
 use gin_house::nn::Mlp;
 use gin_house::search::{search_best_move, SearchConfig};
+use gin_house::seq_belief::{get_global_seq_belief_net, load_global_seq_belief_net};
 use gin_house::value_net::{get_global_value_ensemble, set_global_value_ensemble};
 
 static REQ_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -410,13 +411,21 @@ fn handle_client(mut stream: TcpStream, public_dir: &Path) {
     match (method, raw_path) {
         ("GET", "/api/health") => {
             let cores = thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+            let seq_b = get_global_seq_belief_net();
             let b_nets = get_global_belief_ensemble();
             let v_nets = get_global_value_ensemble();
-            let has_belief = !b_nets.is_empty();
+            let has_belief = seq_b.is_some() || !b_nets.is_empty();
             let has_value = !v_nets.is_empty();
-            let b_params: usize = b_nets.iter().map(|m| m.param_count()).sum();
+            let b_params: usize = if let Some(ref sb) = seq_b {
+                sb.param_count()
+            } else {
+                b_nets.iter().map(|m| m.param_count()).sum()
+            };
             let v_params: usize = v_nets.iter().map(|m| m.param_count()).sum();
-            let engine_name = if has_belief && has_value {
+            let b_count = if seq_b.is_some() { 1 } else { b_nets.len() };
+            let engine_name = if seq_b.is_some() && has_value {
+                "Apex Tier-4 Causal Belief + ReBeL Grandmaster"
+            } else if has_belief && has_value {
                 if b_nets.len() > 1 || v_nets.len() > 1 {
                     "Apex Tier-3 ReBeL + CFR+ Cross-Machine Ensemble"
                 } else {
@@ -430,11 +439,11 @@ fn handle_client(mut stream: TcpStream, public_dir: &Path) {
                 ("engine", Json::Str(engine_name.to_string())),
                 ("neuralBelief", Json::Bool(has_belief)),
                 ("neuralValue", Json::Bool(has_value)),
-                ("beliefModels", Json::Num(b_nets.len() as f64)),
+                ("beliefModels", Json::Num(b_count as f64)),
                 ("valueModels", Json::Num(v_nets.len() as f64)),
                 ("totalParams", Json::Num((b_params + v_params) as f64)),
                 ("cores", Json::Num(cores as f64)),
-                ("version", Json::Str("3.1.0".to_string())),
+                ("version", Json::Str("4.0.0".to_string())),
             ])
             .stringify();
             send_response(&mut stream, "200 OK", "application/json", resp.as_bytes(), "no-cache");
@@ -549,24 +558,39 @@ fn main() {
         }
     }
 
-    // Auto-load Tier 3 trained Neural BeliefNet & ApexValueNet (plus optional cross-machine ensemble members!)
+    // Auto-load Tier 4 SeqBeliefNet (if present) or fallback to Tier 3 BeliefNet ensemble
     let models_dir = find_models_dir();
-    let belief_nets = load_model_ensemble(
-        &models_dir,
-        &["belief_apex.bin", "belief_ensemble_2.bin", "belief_ensemble_3.bin"],
-    );
+    let seq_b_path = models_dir.join("seq_belief_tier4.bin");
+    let belief_status = if seq_b_path.exists() {
+        match load_global_seq_belief_net(&seq_b_path) {
+            Ok(sb) => format!(
+                "SeqBeliefNet Tier 4 LOADED ({} params, 96-meld={})",
+                sb.param_count(),
+                sb.meld_factors.trained
+            ),
+            Err(e) => {
+                eprintln!("Warning: failed to load {}: {}", seq_b_path.display(), e);
+                "failed".to_string()
+            }
+        }
+    } else {
+        let belief_nets = load_model_ensemble(
+            &models_dir,
+            &["belief_apex.bin", "belief_ensemble_2.bin", "belief_ensemble_3.bin"],
+        );
+        if !belief_nets.is_empty() {
+            let params: usize = belief_nets.iter().map(|m| m.param_count()).sum();
+            let cnt = belief_nets.len();
+            set_global_belief_ensemble(belief_nets);
+            format!("LOADED ({} model{}, {} params)", cnt, if cnt > 1 { "s" } else { "" }, params)
+        } else {
+            "analytical fallback (no models/belief_apex.bin)".to_string()
+        }
+    };
     let value_nets = load_model_ensemble(
         &models_dir,
         &["value_apex.bin", "value_ensemble_2.bin", "value_ensemble_3.bin"],
     );
-    let belief_status = if !belief_nets.is_empty() {
-        let params: usize = belief_nets.iter().map(|m| m.param_count()).sum();
-        let cnt = belief_nets.len();
-        set_global_belief_ensemble(belief_nets);
-        format!("LOADED ({} model{}, {} params)", cnt, if cnt > 1 { "s" } else { "" }, params)
-    } else {
-        "analytical fallback (no models/belief_apex.bin)".to_string()
-    };
     let value_status = if !value_nets.is_empty() {
         let params: usize = value_nets.iter().map(|m| m.param_count()).sum();
         let cnt = value_nets.len();

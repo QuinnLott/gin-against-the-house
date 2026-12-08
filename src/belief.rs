@@ -10,6 +10,7 @@ use crate::belief_net::{
 use crate::cards::{card_pts, deadwood_mask, melds3_mask, Rng};
 use crate::game::{LogKind, PlayerView};
 use crate::nn::Mlp;
+use crate::seq_belief::{get_global_seq_belief_net, MeldFactors, SeqBeliefNet};
 
 /// Opponent behavioral archetypes modeled in the Bayesian belief mixture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -300,8 +301,12 @@ pub struct PublicInfo {
     pub card_danger: [f64; 52],
     /// Archetype mixture weights.
     pub archetype_weights: [f64; 4],
-    /// Optional Sequence-Aware Neural `BeliefNet` prediction for this exact state.
+    /// Optional Sequence-Aware Neural `BeliefNet` / `SeqBeliefNet` prediction for this exact state.
     pub neural: Option<NeuralBeliefPred>,
+    /// True when `neural` came from a variant-conditioned Phase 4B `SeqBeliefNet` (already conditioned on `knock_limit`).
+    pub seq_belief_active: bool,
+    /// Optional learned 96-meld factor weights embedded in `SeqBeliefNet` for Metropolis MCMC & exact enumeration.
+    pub meld_factors: Option<MeldFactors>,
 }
 
 /// Returns up to 12 partner pairs [a, b] that form a 3-card meld with `p` where both a and b satisfy `ok_mask`.
@@ -359,12 +364,31 @@ pub fn partner_pairs(p: u8, ok_mask: u64, out: &mut [[u8; 2]; 12]) -> usize {
 
 impl PublicInfo {
     pub fn derive(v: &PlayerView, profile: &MatchOpponentProfile) -> Self {
+        if let Some(seq_net) = get_global_seq_belief_net() {
+            return Self::derive_with_seq_net(v, profile, &seq_net);
+        }
         let global = get_global_belief_ensemble();
         Self::derive_with_nets(v, profile, &global)
     }
 
     pub fn derive_analytical_only(v: &PlayerView, profile: &MatchOpponentProfile) -> Self {
         Self::derive_with_net(v, profile, None)
+    }
+
+    /// Derives `PublicInfo` using Phase 4B Causal Sequence `SeqBeliefNet` + learned `MeldFactors`.
+    pub fn derive_with_seq_net(
+        v: &PlayerView,
+        profile: &MatchOpponentProfile,
+        seq_net: &SeqBeliefNet,
+    ) -> Self {
+        let mut info = Self::derive_with_net(v, profile, None);
+        let pred = seq_net.predict(v, &info);
+        info.seq_belief_active = true;
+        if seq_net.meld_factors.trained {
+            info.meld_factors = Some(seq_net.meld_factors.clone());
+        }
+        info.fuse_neural_belief(pred);
+        info
     }
 
     pub fn derive_with_nets(
@@ -385,18 +409,33 @@ impl PublicInfo {
     }
 
     fn fuse_neural_belief(&mut self, pred: NeuralBeliefPred) {
+        let w_nn = if self.seq_belief_active { 0.92 } else { 0.72 };
+        let w_an = 1.0 - w_nn;
         for c in 0..52 {
             if (self.known_opp_mask & (1u64 << c)) != 0 {
                 self.hold_prob[c] = 1.0;
             } else if (self.free_mask & (1u64 << c)) != 0 {
-                self.hold_prob[c] = (0.72 * pred.hold_prob[c] + 0.28 * self.hold_prob[c]).clamp(0.004, 0.98);
+                self.hold_prob[c] = (w_nn * pred.hold_prob[c] + w_an * self.hold_prob[c]).clamp(0.004, 0.98);
             } else {
                 self.hold_prob[c] = 0.0;
             }
         }
-        // Recompute card_danger combinatorially directly from the fused BeliefNet hold_prob
-        // (verified -5.94% lower Brier error than using BeliefNet's direct card_danger head!).
-        // Keep `pred.card_danger` intact inside `self.neural` so ApexValueNet stays 100% in-distribution.
+        // Re-normalize fused hold_prob cleanly to unknown_slots
+        let unknown_slots = 10usize.saturating_sub(self.known_opp.len()) as f64;
+        if !self.unseen.is_empty() && unknown_slots > 0.0 {
+            for _ in 0..3 {
+                let sum: f64 = self.unseen.iter().map(|&c| self.hold_prob[c as usize]).sum();
+                if sum <= 1e-9 {
+                    break;
+                }
+                let scale = unknown_slots / sum;
+                for &c in &self.unseen {
+                    self.hold_prob[c as usize] = (self.hold_prob[c as usize] * scale).clamp(0.004, 0.98);
+                }
+            }
+        }
+        // Recompute card_danger combinatorially directly from the fused hold_prob
+        // (keep `pred.card_danger` intact inside `self.neural` so legacy ValueNet stays 100% in-distribution).
         let avail_mask = self.free_mask | self.known_opp_mask;
         let mut pairs = [[0u8; 2]; 12];
         for c in 0..52u8 {
@@ -530,6 +569,8 @@ impl PublicInfo {
             card_danger: [0.0; 52],
             archetype_weights,
             neural: None,
+            seq_belief_active: false,
+            meld_factors: None,
         };
         info.compute_analytical_beliefs();
         if let Some(net) = belief_net {
@@ -761,11 +802,12 @@ const LN_Q_PRIOR: [f64; 12] = [
     -0.3955,  // bin 11: dw = 51+
 ];
 
-/// Computes the MCMC log-energy of an opponent 10-card hand `h_mask` targeting:
-///   1. Calibrated per-card `info.hold_prob` log-odds (fixes Audit #1!)
-///   2. Exact entropy-compensated `ln(p_target[b] / q_prior[b])` deadwood distribution (exact `dw <= 10` undercut tail!)
-///   3. Known-take meld completion & mild discard/decline non-meld consistency
-///   4. Exact empirical knock-hazard survival (plus exact Oklahoma limit-ratio adjustment!)
+/// Computes the MCMC / exact-enumeration log-energy of an opponent 10-card hand `h_mask` targeting:
+///   1. Calibrated per-card `info.hold_prob` log-odds (scaled by learned `card_lo_scale`)
+///   2. Exact entropy-compensated `ln(p_target[b] / q_prior[b])` deadwood distribution
+///   3. Learned 96-meld 3-card potentials (52 sets + 44 runs) + 2-card partials (~8 ns!)
+///   4. Known-take meld completion & mild discard/decline non-meld consistency
+///   5. Exact empirical knock-hazard survival (skipping redundant Standard->OK tilt when `seq_belief_active`!)
 #[inline]
 fn mcmc_hand_energy(
     info: &PublicInfo,
@@ -774,6 +816,19 @@ fn mcmc_hand_energy(
     dw_bin_energy: &[f64; 12],
     use_neural_dw: bool,
 ) -> (f64, u8) {
+    let (lo_scale, km_low, km_hi, dr_pen, dm_pen, dl_pen) = if let Some(ref mf) = info.meld_factors {
+        (
+            mf.card_lo_scale as f64,
+            mf.known_miss_low as f64,
+            mf.known_miss_hi as f64,
+            mf.disc_recent_pen as f64,
+            mf.disc_mid_pen as f64,
+            mf.decl_recent_pen as f64,
+        )
+    } else {
+        (1.0, 0.65, 1.45, 0.85, 0.35, 0.55)
+    };
+
     // 1. Per-card calibrated log-odds over free (non-locked) opponent cards
     let mut e = 0.0f64;
     let mut fm = h_mask & info.free_mask;
@@ -782,40 +837,48 @@ fn mcmc_hand_energy(
         fm &= fm - 1;
         e += log_odds[c];
     }
+    e *= lo_scale;
 
     let dw = deadwood_mask(h_mask);
     let b = dw_to_bin(dw);
 
-    // 2. Entropy-compensated deadwood-bin energy `ln(p_target[b] / q_prior[b])`!
+    // 2. Entropy-compensated deadwood-bin energy `ln(p_target[b] / q_prior[b])`
     e += dw_bin_energy[b];
 
-    // 3. Taken cards should almost certainly meld in opponent's hand
+    // 3. Learned 96-meld 3-card potentials + 2-card partials (~8 ns!)
+    if let Some(ref mf) = info.meld_factors {
+        e += mf.eval_meld_energy(h_mask, info.stage, info.knock_limit);
+    }
+
+    // 4. Taken cards should almost certainly meld in opponent's hand
     for &kc in &info.known_opp {
         if !melds3_mask(h_mask, kc) {
-            e -= if card_pts(kc) <= 3 { 0.65 } else { 1.45 };
+            e -= if card_pts(kc) <= 3 { km_low } else { km_hi };
         }
     }
 
-    // 4. Mild non-meld consistency with recent discards & declined upcards
+    // 5. Mild non-meld consistency with recent discards & declined upcards
     for td in &info.opp_discs {
         let age = info.log_len.saturating_sub(td.log_idx);
         if age <= 10 && melds3_mask(h_mask, td.c) {
-            e -= if age <= 4 { 0.85 } else { 0.35 };
+            e -= if age <= 4 { dr_pen } else { dm_pen };
         }
     }
     for td in &info.opp_declined {
         let age = info.log_len.saturating_sub(td.log_idx);
         if age <= 6 && melds3_mask(h_mask, td.c) {
-            e -= if age <= 4 { 0.55 } else { 0.22 };
+            e -= if age <= 4 { dl_pen } else { dl_pen * 0.40 };
         }
     }
 
-    // 5. Survival conditioning (exact Gin exclusion + Oklahoma Bayes limit ratio!)
+    // 6. Survival conditioning:
+    //    - Always exclude Gin (dw == 0) when opponent took >= 1 turn!
+    //    - Only apply Standard->Oklahoma survival ratio when using legacy Standard-only BeliefNet!
     if info.opp_turns > 0 {
         if dw == 0 {
             e -= 5.2;
         } else if use_neural_dw {
-            if info.knock_limit < 10 && dw <= 10 {
+            if !info.seq_belief_active && info.knock_limit < 10 && dw <= 10 {
                 let p_std = OppArchetype::BalancedExpert.prob_would_have_knocked_for_rules(
                     dw,
                     info.stage,
@@ -962,19 +1025,22 @@ pub fn sample_worlds_mcmc(
         log_odds[c as usize] = (p / (1.0 - p)).ln();
     }
 
-    // Precompute entropy-compensated deadwood-bin energy: `gamma * (ln(p_target[b]) - LN_Q_PRIOR[b])`!
-    // When `known_opp` cards are already locked, the combinatorial prior already shifts slightly lower,
-    // so damp `gamma` mildly with `locked` to avoid overshooting low deadwood.
     let use_neural_dw = info.neural.is_some();
     let mut dw_bin_energy = [0.0f64; 12];
     if let Some(ref nb) = info.neural {
-        let gamma = (0.76 - 0.08 * (locked.min(3) as f64)).clamp(0.45, 0.80);
+        // Pairwise swap PL estimates local dw_bin_scale (~0.44), whereas global MCMC over all C(unseen, k)
+        // hands must overcome the full combinatorial entropy barrier LN_Q_PRIOR (~0.63 with MeldFactors active)!
+        let base_gamma = if info.seq_belief_active {
+            0.63
+        } else {
+            0.76
+        };
+        let gamma = (base_gamma - 0.07 * (locked.min(3) as f64)).clamp(0.45, 0.90);
         for b in 0..12 {
             let p_b = nb.dw_dist[b].clamp(0.002, 0.92);
             dw_bin_energy[b] = gamma * (p_b.ln() - LN_Q_PRIOR[b]);
         }
     } else {
-        // Analytical fallback: smooth stage-dependent pull toward realistic deadwood
         let stage_pull = (0.28 * (info.stage.min(14) as f64) / 14.0).min(0.32);
         for b in 0..12 {
             dw_bin_energy[b] = -stage_pull * LN_Q_PRIOR[b];
@@ -1068,6 +1134,206 @@ pub fn sample_worlds_mcmc(
     }
 
     worlds
+}
+
+/// Exact binomial coefficient `C(n, k)` for late-game enumeration gating.
+#[inline]
+fn binom_u64(n: usize, k: usize) -> u64 {
+    if k > n {
+        return 0;
+    }
+    let k = k.min(n - k);
+    let mut res = 1u64;
+    for i in 0..k {
+        res = res.saturating_mul((n - i) as u64) / ((i + 1) as u64);
+    }
+    res
+}
+
+/// Phase 4B Late-Game Exact Opponent-Hand Enumeration (`stock <= 4`, `C(unseen, stock) <= 1001`).
+/// Enumerates EVERY legal opponent 10-card hand with exact Boltzmann posterior weights (exact partition
+/// function Z, ZERO Monte Carlo variance on undercut odds and wall-void decisions!).
+/// When `expand_stock_top` is true and `stock <= 3` (`<= 286` hands), also expands every top-of-stock card!
+pub fn enumerate_worlds_exact(
+    info: &PublicInfo,
+    expand_stock_top: bool,
+    rng: &mut Rng,
+) -> Option<Vec<World>> {
+    let pool = &info.unseen;
+    let m = pool.len();
+    let mut base_mask = 0u64;
+    let mut locked = 0usize;
+    for &c in &info.known_opp {
+        if locked < 10 {
+            base_mask |= 1u64 << c;
+            locked += 1;
+        }
+    }
+    let k_free = 10usize.saturating_sub(locked).min(m);
+    let n_out = m.saturating_sub(k_free);
+    if n_out > 4 || n_out == 0 || k_free == 0 {
+        return None;
+    }
+    let n_combos = binom_u64(m, n_out) as usize;
+    if n_combos == 0 || n_combos > 1001 {
+        return None;
+    }
+
+    let mut log_odds = [0.0f64; 52];
+    let mut all_unseen_mask = 0u64;
+    for &c in pool {
+        let p = info.hold_prob[c as usize].clamp(0.004, 0.98);
+        log_odds[c as usize] = (p / (1.0 - p)).ln();
+        all_unseen_mask |= 1u64 << c;
+    }
+
+    let use_neural_dw = info.neural.is_some();
+    let mut dw_bin_energy = [0.0f64; 12];
+    if let Some(ref nb) = info.neural {
+        // Pairwise swap PL estimates local dw_bin_scale (~0.44), whereas global MCMC over all C(unseen, k)
+        // hands must overcome the full combinatorial entropy barrier LN_Q_PRIOR (~0.63 with MeldFactors active)!
+        let base_gamma = if info.seq_belief_active {
+            0.63
+        } else {
+            0.76
+        };
+        let gamma = (base_gamma - 0.07 * (locked.min(3) as f64)).clamp(0.45, 0.90);
+        for b in 0..12 {
+            let p_b = nb.dw_dist[b].clamp(0.002, 0.92);
+            dw_bin_energy[b] = gamma * (p_b.ln() - LN_Q_PRIOR[b]);
+        }
+    } else {
+        let stage_pull = (0.28 * (info.stage.min(14) as f64) / 14.0).min(0.32);
+        for b in 0..12 {
+            dw_bin_energy[b] = -stage_pull * LN_Q_PRIOR[b];
+        }
+    }
+
+    // Enumerate all subsets of `n_out` stock cards from `pool[0..m]`
+    let mut raw: Vec<(u64, u8, f64, [u8; 4])> = Vec::with_capacity(n_combos);
+    let mut max_e = f64::NEG_INFINITY;
+
+    let mut push_combo = |st_cards: [u8; 4], out_mask: u64| {
+        let h_mask = base_mask | (all_unseen_mask & !out_mask);
+        let (e, dw) = mcmc_hand_energy(info, &log_odds, h_mask, &dw_bin_energy, use_neural_dw);
+        if e > max_e {
+            max_e = e;
+        }
+        raw.push((h_mask, dw, e, st_cards));
+    };
+
+    match n_out {
+        1 => {
+            for a in 0..m {
+                let ca = pool[a];
+                push_combo([ca, 0, 0, 0], 1u64 << ca);
+            }
+        }
+        2 => {
+            for a in 0..m {
+                let ca = pool[a];
+                for b in (a + 1)..m {
+                    let cb = pool[b];
+                    push_combo([ca, cb, 0, 0], (1u64 << ca) | (1u64 << cb));
+                }
+            }
+        }
+        3 => {
+            for a in 0..m {
+                let ca = pool[a];
+                for b in (a + 1)..m {
+                    let cb = pool[b];
+                    for c in (b + 1)..m {
+                        let cc = pool[c];
+                        push_combo([ca, cb, cc, 0], (1u64 << ca) | (1u64 << cb) | (1u64 << cc));
+                    }
+                }
+            }
+        }
+        4 => {
+            for a in 0..m {
+                let ca = pool[a];
+                for b in (a + 1)..m {
+                    let cb = pool[b];
+                    for c in (b + 1)..m {
+                        let cc = pool[c];
+                        for d in (c + 1)..m {
+                            let cd = pool[d];
+                            push_combo(
+                                [ca, cb, cc, cd],
+                                (1u64 << ca) | (1u64 << cb) | (1u64 << cc) | (1u64 << cd),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        _ => return None,
+    }
+
+    let do_expand = expand_stock_top && n_out >= 2 && n_out <= 3 && raw.len() <= 300;
+    let mut worlds = Vec::with_capacity(if do_expand { raw.len() * n_out } else { raw.len() });
+
+    let mut w_tot = 0.0f64;
+    let weights_raw: Vec<f64> = raw
+        .iter()
+        .map(|&(_, _, e, _)| {
+            let w = (e - max_e).clamp(-30.0, 0.0).exp();
+            w_tot += w;
+            w
+        })
+        .collect();
+    let scale = (raw.len() as f64) / w_tot.max(1e-12);
+
+    for (idx, &(h_mask, dw, _, st_cards)) in raw.iter().enumerate() {
+        let arch = pick_archetype(info, rng);
+        let base_w = weights_raw[idx] * scale * archetype_survival_weight(info, dw, arch);
+        if base_w < 1e-6 {
+            continue;
+        }
+        if do_expand {
+            let sub_w = base_w / (n_out as f64);
+            for rot in 0..n_out {
+                let mut stock = [0u8; 32];
+                for j in 0..n_out {
+                    stock[j] = st_cards[(rot + j) % n_out];
+                }
+                if n_out > 2 {
+                    rng.shuffle(&mut stock[1..n_out]);
+                }
+                worlds.push(World {
+                    opp_mask: h_mask,
+                    stock,
+                    stock_len: n_out as u8,
+                    weight: sub_w,
+                    opp_dw: dw,
+                    archetype: arch,
+                });
+            }
+        } else {
+            let mut stock = [0u8; 32];
+            for j in 0..n_out {
+                stock[j] = st_cards[j];
+            }
+            if n_out > 1 {
+                rng.shuffle(&mut stock[..n_out]);
+            }
+            worlds.push(World {
+                opp_mask: h_mask,
+                stock,
+                stock_len: n_out as u8,
+                weight: base_w,
+                opp_dw: dw,
+                archetype: arch,
+            });
+        }
+    }
+
+    if worlds.is_empty() {
+        None
+    } else {
+        Some(worlds)
+    }
 }
 
 /// Samples a single calibrated Bayesian posterior World via Metropolis swap-chain.

@@ -199,6 +199,41 @@ class SeqBeliefNetTorch(nn.Module):
                 f.write(w.tobytes())
                 f.write(b.tobytes())
 
+    @classmethod
+    def load_ginsb(cls, path, dropout=0.12):
+        with open(path, "rb") as f:
+            magic = f.read(8)
+            assert magic == b"GINSB001", f"Bad magic: {magic}"
+            in_dim, h_dim = struct.unpack("<II", f.read(8))
+            assert in_dim == SEQ_STEP_DIM
+            w_ih = np.frombuffer(f.read(3 * h_dim * in_dim * 4), dtype="<f4").reshape(3 * h_dim, in_dim).copy()
+            w_hh = np.frombuffer(f.read(3 * h_dim * h_dim * 4), dtype="<f4").reshape(3 * h_dim, h_dim).copy()
+            b_ih = np.frombuffer(f.read(3 * h_dim * 4), dtype="<f4").copy()
+            b_hh = np.frombuffer(f.read(3 * h_dim * 4), dtype="<f4").copy()
+            _mf_flag, n_mf = struct.unpack("<BI", f.read(5))
+            _mf = np.frombuffer(f.read(n_mf * 4), dtype="<f4").copy()
+            (n_layers,) = struct.unpack("<I", f.read(4))
+            layers_raw = []
+            head_hidden = []
+            for li in range(n_layers):
+                l_in, l_out, res_flag = struct.unpack("<IIB", f.read(9))
+                w = np.frombuffer(f.read(l_in * l_out * 4), dtype="<f4").reshape(l_out, l_in).copy()
+                b = np.frombuffer(f.read(l_out * 4), dtype="<f4").copy()
+                layers_raw.append((w, b, bool(res_flag)))
+                if li + 1 < n_layers:
+                    head_hidden.append(l_out)
+        model = cls(gru_hidden=h_dim, head_hidden=head_hidden, dropout=dropout)
+        with torch.no_grad():
+            model.gru.weight_ih_l0.copy_(torch.from_numpy(w_ih))
+            model.gru.weight_hh_l0.copy_(torch.from_numpy(w_hh))
+            model.gru.bias_ih_l0.copy_(torch.from_numpy(b_ih))
+            model.gru.bias_hh_l0.copy_(torch.from_numpy(b_hh))
+            for li, (w, b, res_flag) in enumerate(layers_raw):
+                model.head.layers[li].weight.copy_(torch.from_numpy(w))
+                model.head.layers[li].bias.copy_(torch.from_numpy(b))
+                model.head.residuals[li] = res_flag
+        return model
+
 
 RECORD_DTYPE = np.dtype([
     ("static_x", "<f4", (BELIEF_IN,)),
@@ -722,6 +757,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", nargs="+", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--resume", default="")
     ap.add_argument("--gru-hidden", type=int, default=160)
     ap.add_argument("--head-hidden", default="512,512,256")
     ap.add_argument("--epochs", type=int, default=18)
@@ -752,7 +788,11 @@ def main():
     static_inv_t = torch.from_numpy(static_inv_np).to(device)
 
     head_dims = [int(d) for d in args.head_hidden.split(",")]
-    model = SeqBeliefNetTorch(gru_hidden=args.gru_hidden, head_hidden=head_dims, dropout=args.dropout).to(device)
+    if args.resume and os.path.exists(args.resume):
+        print(f"[SeqBeliefNet] Warm-starting from {args.resume}")
+        model = SeqBeliefNetTorch.load_ginsb(args.resume, dropout=args.dropout).to(device)
+    else:
+        model = SeqBeliefNetTorch(gru_hidden=args.gru_hidden, head_hidden=head_dims, dropout=args.dropout).to(device)
     n_params = sum(p.numel() for p in model.parameters())
     print(f"[SeqBeliefNet] GRU(60->{args.gru_hidden}) + Head({head_dims}) | {n_params:,} params")
 
@@ -803,11 +843,17 @@ def main():
             hold_bce = F.binary_cross_entropy_with_logits(out[:, :52], b_op, reduction="none")
             denom = b_un.sum(dim=1).clamp_min(1.0)
             loss_hold = ((hold_bce * b_un).sum(dim=1) / denom).mean()
-            loss_dang = F.binary_cross_entropy_with_logits(out[:, 52:104], b_dg)
+            dang_bce = F.binary_cross_entropy_with_logits(out[:, 52:104], b_dg, reduction="none")
+            non_opp = (1.0 - b_op)
+            loss_dang = ((dang_bce * non_opp).sum(dim=1) / non_opp.sum(dim=1).clamp_min(1.0)).mean()
             loss_bin = F.cross_entropy(out[:, 104:116], b_bin)
+            dw_probs = F.softmax(out[:, 104:116], dim=1)
+            p10 = dw_probs[:, :6].sum(dim=1).clamp(1e-5, 1.0 - 1e-5)
+            y10 = (b_bin <= 5).float()
+            loss_p10 = F.binary_cross_entropy(p10, y10)
             loss_dw = F.huber_loss(out[:, 116], b_dw, delta=0.25)
 
-            loss = loss_hold + 0.70 * loss_dang + 0.65 * loss_bin + 1.20 * loss_dw
+            loss = loss_hold + 0.85 * loss_dang + 0.70 * loss_bin + 0.40 * loss_p10 + 1.25 * loss_dw
             opt.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
