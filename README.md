@@ -8,7 +8,7 @@ A Gin Rummy web app powered by a **zero-dependency Rust Tier 3 Neural ReBeL + CF
 - **Full multi-core Grandmaster locally:** Run `./start.sh` to play against the native multi-threaded server (~31,762 avg worlds/move in 41.0 ms avg on 18 cores).
 - **Strict imperfect information:** The House never sees your cards. Every decision and post-hand mistake audit uses strictly public table information (its own hand, the discard pile, and the public log of pickups, discards, and passes).
 
-Rules: Aces low, knock ≤ 10, Gin = +25 with no layoffs, undercut on `def_dw <= knocker_dw` = +25 + diff, void at stock ≤ 2, winner deals next, match to 100, optional manual meld arrangement.
+Rules: Standard Gin (knock ≤ 10) or **Oklahoma Gin** (opening upcard sets the knock limit: 2–9 face value, 10/J/Q/K = 10, Ace = Gin only), match target **100 or 250 points**, Aces low, Gin = +25 with no layoffs, undercut on `def_dw <= knocker_dw` = +25 + diff, void at stock ≤ 2, winner deals next, optional manual meld arrangement.
 
 ---
 

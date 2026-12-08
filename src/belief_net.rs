@@ -93,6 +93,28 @@ pub fn new_belief_net_wide(rng: &mut Rng) -> Mlp {
     Mlp::new(&[BELIEF_IN, 512, 512, 512, 256, BELIEF_OUT], rng)
 }
 
+/// Projects any match score pair `(my_score, opp_score)` to target `target_score`
+/// into in-distribution 100-point neural feature coordinates while preserving late-match urgency.
+#[inline]
+pub fn effective_100_scores(my_score: i32, opp_score: i32, target_score: i32) -> (i32, i32) {
+    if target_score <= 100 {
+        return (my_score, opp_score);
+    }
+    let target = target_score.max(100);
+    let rem_my = (target - my_score).max(0);
+    let rem_opp = (target - opp_score).max(0);
+    let rem_min = rem_my.min(rem_opp);
+    if rem_min <= 80 {
+        ((100 - rem_my).clamp(0, 100), (100 - rem_opp).clamp(0, 100))
+    } else {
+        let scale = 100.0 / (target as f32);
+        (
+            ((my_score as f32) * scale).round().clamp(0.0, 80.0) as i32,
+            ((opp_score as f32) * scale).round().clamp(0.0, 80.0) as i32,
+        )
+    }
+}
+
 /// Extracts the 560-dimensional sequence-aware feature vector strictly from public info + my hand.
 pub fn extract_belief_features(
     v: &PlayerView,
@@ -212,12 +234,13 @@ pub fn extract_belief_features(
     out[k] = (info.opp_low_discs as f32) / 4.0; k += 1;
     out[k] = (info.known_opp.len() as f32) / 5.0; k += 1;
     out[k] = (info.unseen.len() as f32) / 41.0; k += 1;
-    out[k] = (v.score[0] as f32) / 100.0; k += 1;
-    out[k] = (v.score[1] as f32) / 100.0; k += 1;
-    out[k] = ((v.score[0] - v.score[1]) as f32) / 100.0; k += 1;
+    let (eff_my, eff_opp) = effective_100_scores(v.score[0], v.score[1], v.target_score);
+    out[k] = (eff_my as f32) / 100.0; k += 1;
+    out[k] = (eff_opp as f32) / 100.0; k += 1;
+    out[k] = ((eff_my - eff_opp) as f32) / 100.0; k += 1;
     out[k] = if v.dealer == v.me { 1.0 } else { 0.0 }; k += 1;
-    out[k] = if v.score[1] >= 85 { 1.0 } else { 0.0 }; k += 1;
-    out[k] = if v.score[0] >= 85 { 1.0 } else { 0.0 }; k += 1;
+    out[k] = if eff_opp >= 85 { 1.0 } else { 0.0 }; k += 1;
+    out[k] = if eff_my >= 85 { 1.0 } else { 0.0 }; k += 1;
     out[k] = if recent_disc_cnt > 0.0 {
         (recent_disc_pts_sum / recent_disc_cnt) / 10.0
     } else {

@@ -66,6 +66,16 @@ pub fn parse_view(j: &Json) -> Result<PlayerView, String> {
             score[1] = sc[1].as_i64().unwrap_or(0) as i32;
         }
     }
+    let knock_limit = j
+        .get("knockLimit")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(10)
+        .clamp(0, 10) as u8;
+    let target_score = j
+        .get("targetScore")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(100)
+        .clamp(20, 250) as i32;
 
     let log_arr = j.get("log").and_then(|v| v.as_arr()).ok_or("missing view.log")?;
     let mut log = Vec::with_capacity(log_arr.len());
@@ -102,6 +112,8 @@ pub fn parse_view(j: &Json) -> Result<PlayerView, String> {
         taken,
         dealer,
         score,
+        knock_limit,
+        target_score,
     })
 }
 

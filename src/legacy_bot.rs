@@ -40,7 +40,7 @@ pub fn baseline_action(st: &FastState) -> Action {
             }
             Action::Disc {
                 c: best,
-                knock: bd <= 10,
+                knock: bd <= st.knock_limit,
             }
         }
         Phase::Over => Action::Pass,
@@ -130,11 +130,12 @@ pub fn plus_policy_action(st: &FastState) -> Action {
                 }
             }
             let left = dws[best];
-            let limit = if stage <= 10.0 {
+            let limit = (if stage <= 10.0 {
                 10.0
             } else {
                 (10.0 - 10.0 * (stage - 10.0)).max(0.0)
-            };
+            })
+            .min(st.knock_limit as f64);
             Action::Disc {
                 c: cards[best],
                 knock: left == 0 || (left as f64) <= limit,
@@ -178,8 +179,9 @@ pub fn original_house_move(v: &PlayerView, rng: &mut Rng) -> Action {
             opts.push((c, dw));
         }
         let mut cs = Vec::with_capacity(22);
+        let legal_knock = v.knock_limit.min(10);
         for (c, dw) in opts {
-            if dw <= 10 {
+            if dw <= legal_knock {
                 cs.push(Action::Disc { c, knock: true });
             }
             if dw <= low + 12 {
@@ -289,7 +291,7 @@ pub fn original_house_move(v: &PlayerView, rng: &mut Rng) -> Action {
                 }
             }
             let sitting = !naive && dw > 0 && info.stage > 10;
-            if info.opp_turns > 0 && dw <= 10 && !sitting {
+            if info.opp_turns > 0 && dw <= v.knock_limit.min(10) && !sitting {
                 w *= 0.03;
             }
             let mut stock = [0u8; 32];
@@ -330,14 +332,14 @@ pub fn original_house_move(v: &PlayerView, rng: &mut Rng) -> Action {
         }
         let r = match st.result {
             Some(r) => r,
-            None => return eq.win_prob(v.score[0], v.score[1], v.dealer == v.me),
+            None => return eq.win_prob_to_target(v.score[0], v.score[1], v.target_score, v.dealer == v.me),
         };
         if r.kind == ResultKind::Void {
-            eq.win_prob(v.score[0], v.score[1], v.dealer == v.me)
+            eq.win_prob_to_target(v.score[0], v.score[1], v.target_score, v.dealer == v.me)
         } else if r.winner == v.me {
-            eq.win_prob(v.score[0] + r.points, v.score[1], true)
+            eq.win_prob_to_target(v.score[0] + r.points, v.score[1], v.target_score, true)
         } else {
-            eq.win_prob(v.score[0], v.score[1] + r.points, false)
+            eq.win_prob_to_target(v.score[0], v.score[1] + r.points, v.target_score, false)
         }
     };
 

@@ -385,6 +385,7 @@ fn build_plans(v: &PlayerView, include_non_knock_gin: bool) -> Vec<Plan> {
                 }
                 opts.push((c, dw));
             }
+            let legal_knock = v.knock_limit.min(10);
             for (c, dw) in opts {
                 if dw == 0 {
                     plans.push(Plan {
@@ -392,7 +393,7 @@ fn build_plans(v: &PlayerView, include_non_knock_gin: bool) -> Vec<Plan> {
                         followup: Some(Action::Disc { c, knock: true }),
                     });
                 } else {
-                    if dw <= 10 {
+                    if dw <= legal_knock {
                         plans.push(Plan {
                             root_action: Action::Take,
                             followup: Some(Action::Disc { c, knock: true }),
@@ -409,6 +410,7 @@ fn build_plans(v: &PlayerView, include_non_knock_gin: bool) -> Vec<Plan> {
             plans
         }
         Phase::Disc => {
+            let legal_knock = v.knock_limit.min(10);
             let mut plans = Vec::with_capacity(22);
             for &c in &v.hand {
                 if c as i8 == v.taken {
@@ -427,7 +429,7 @@ fn build_plans(v: &PlayerView, include_non_knock_gin: bool) -> Vec<Plan> {
                         });
                     }
                 } else {
-                    if dw <= 10 {
+                    if dw <= legal_knock {
                         plans.push(Plan {
                             root_action: Action::Disc { c, knock: true },
                             followup: None,
@@ -654,7 +656,14 @@ fn eval_plan_on_world(
     // Exact deterministic showdown for ANY immediate knock or (Take -> Knock)!
     if let Some((k_dw, ref k_melds)) = cand.knock_info {
         let signed_pts = settle_knock_fast(k_dw, k_melds, world.opp_mask);
-        let wp = eq.signed_points_equity(v.score[0], v.score[1], v.dealer, v.me, signed_pts);
+        let wp = eq.signed_points_equity_to_target(
+            v.score[0],
+            v.score[1],
+            v.target_score,
+            v.dealer,
+            v.me,
+            signed_pts,
+        );
         let is_gin = k_dw == 0;
         let is_undercut = !is_gin && signed_pts < 0;
         return (wp, signed_pts as f64, is_undercut, is_gin);
@@ -694,7 +703,7 @@ fn eval_plan_on_world(
     } else {
         -res.points
     };
-    let mut wp = eq.outcome_equity(v.score[0], v.score[1], v.dealer, me, &res);
+    let mut wp = eq.outcome_equity_to_target(v.score[0], v.score[1], v.target_score, v.dealer, me, &res);
 
     // Terminal-vs-Rollout continuation skill-edge adjustment
     if cfg.continue_edge > 0.0 && v.stock_count >= 5 {
@@ -815,8 +824,12 @@ fn eval_batch(
             }
             worlds.push(world);
         }
+        let legal_knock = v.knock_limit.min(10);
         if cfg.use_neural {
-            align_worlds_to_neural_belief(info, &mut worlds, cfg.rn_exponent);
+            // Scale neural deadwood-bin tilt smoothly when Oklahoma knock_limit < 10 so exact
+            // Oklahoma survival conditioning governs legal non-knock hands (3..10 dw under low flips).
+            let eff_rn = cfg.rn_exponent * (legal_knock as f64 / 10.0);
+            align_worlds_to_neural_belief(info, &mut worlds, eff_rn);
         }
 
         for world in &worlds {
@@ -826,7 +839,7 @@ fn eval_batch(
             acc.sum_w += ww;
             acc.regime_w[reg] += ww;
             acc.sum_opp_dw += ww * (world.opp_dw as f64);
-            if world.opp_dw <= 10 {
+            if world.opp_dw <= legal_knock {
                 acc.sum_opp_knock += ww;
             }
 
@@ -977,7 +990,12 @@ pub fn search_best_move(
     }
 
     if all_plans.len() == 1 && !cfg.eval_all_candidates {
-        let eq_v = MatchEquity::global().win_prob(v.score[0], v.score[1], v.dealer == v.me);
+        let eq_v = MatchEquity::global().win_prob_to_target(
+            v.score[0],
+            v.score[1],
+            v.target_score,
+            v.dealer == v.me,
+        );
         return SearchResult {
             best_action: all_plans[0].root_action,
             candidates: vec![CandidateEval {
@@ -1044,6 +1062,11 @@ pub fn search_best_move(
     // Reused directly in both Stage 1 neural-assisted pruning and Stage 2 deep evaluation (zero duplicate GEMMs!).
     let all_prepped = prepare_plans(v, &info, profile, &all_plans, &value_nets, &cfg.weights);
 
+    // Under Oklahoma low-knock hands, let exact Oklahoma rollouts carry proportionally more weight
+    // while retaining ApexValueNet's hand-shape & second-order ranking.
+    let eff_value_blend =
+        cfg.neural_value_blend * (0.45 + 0.55 * (v.knock_limit.min(10) as f64 / 10.0));
+
     let is_draw_phase = matches!(v.phase, Phase::Draw | Phase::First);
     let prepped: Vec<PlanPrepared> = if (!is_draw_phase && cfg.eval_all_candidates)
         || all_prepped.len() <= cfg.keep_top
@@ -1058,8 +1081,8 @@ pub fn search_best_move(
         let sw = b1.sum_w.max(1e-12);
         let mut s1_wp: Vec<f64> = (0..all_prepped.len()).map(|i| b1.sum_wp[i] / sw).collect();
         let mut s1_pts: Vec<f64> = (0..all_prepped.len()).map(|i| b1.sum_pts[i] / sw).collect();
-        if cfg.use_neural && cfg.neural_value_blend > 0.0 {
-            apply_relative_neural_fusion(&all_prepped, &mut s1_wp, &mut s1_pts, cfg.neural_value_blend);
+        if cfg.use_neural && eff_value_blend > 0.0 {
+            apply_relative_neural_fusion(&all_prepped, &mut s1_wp, &mut s1_pts, eff_value_blend);
         }
 
         let mut scored: Vec<(usize, f64)> = (0..all_prepped.len())
@@ -1186,8 +1209,8 @@ pub fn search_best_move(
     // with ZERO calibration offset against exact knock showdowns!
     let mut fused_wp: Vec<f64> = (0..m).map(|i| accum.sum_wp[i] / sw).collect();
     let mut fused_pts: Vec<f64> = (0..m).map(|i| accum.sum_pts[i] / sw).collect();
-    if cfg.use_neural && cfg.neural_value_blend > 0.0 {
-        apply_relative_neural_fusion(&prepped, &mut fused_wp, &mut fused_pts, cfg.neural_value_blend);
+    if cfg.use_neural && eff_value_blend > 0.0 {
+        apply_relative_neural_fusion(&prepped, &mut fused_wp, &mut fused_pts, eff_value_blend);
     }
 
     // Build per-regime payoff matrix for Regularized CFR+ (incorporating relative neural shift!)

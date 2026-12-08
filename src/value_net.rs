@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock, RwLock};
 
 use crate::belief::{MatchOpponentProfile, PublicInfo};
-use crate::belief_net::{NeuralBeliefPred, DW_BINS};
+use crate::belief_net::{effective_100_scores, NeuralBeliefPred, DW_BINS};
 use crate::cards::{analyze_mask, card_pts, deadwood_and_dead_mask, deadwood_mask, melds3_mask, Meld, Rng};
 use crate::eval::MatchEquity;
 use crate::nn::{sigmoid, Mlp};
@@ -339,7 +339,13 @@ pub fn extract_value_features(
     }
 
     // [376..432] 56 scalar hand, belief, second-order, match-score & exploitative features!
-    let eq_now = MatchEquity::global().win_prob(my_score, opp_score, i_am_dealer) as f32;
+    let eq_now = MatchEquity::global().win_prob_to_target(
+        my_score,
+        opp_score,
+        info.target_score,
+        i_am_dealer,
+    ) as f32;
+    let (eff_my, eff_opp) = effective_100_scores(my_score, opp_score, info.target_score);
     let mut k = 376;
     out[k] = (dw as f32) / 60.0; k += 1;
     out[k] = if dw == 0 { 1.0 } else { 0.0 }; k += 1;
@@ -364,15 +370,15 @@ pub fn extract_value_features(
     out[k] = (stock_remaining as f32) / 31.0; k += 1;
     out[k] = if stock_remaining <= 7 { 1.0 } else { 0.0 }; k += 1;
     out[k] = if stock_remaining <= 4 { 1.0 } else { 0.0 }; k += 1;
-    out[k] = (my_score as f32) / 100.0; k += 1;
-    out[k] = (opp_score as f32) / 100.0; k += 1;
-    out[k] = ((my_score - opp_score) as f32) / 100.0; k += 1;
+    out[k] = (eff_my as f32) / 100.0; k += 1;
+    out[k] = (eff_opp as f32) / 100.0; k += 1;
+    out[k] = ((eff_my - eff_opp) as f32) / 100.0; k += 1;
     out[k] = eq_now; k += 1;
     out[k] = if i_am_dealer { 1.0 } else { 0.0 }; k += 1;
-    out[k] = ((100 - my_score).max(0) as f32) / 100.0; k += 1;
-    out[k] = ((100 - opp_score).max(0) as f32) / 100.0; k += 1;
-    out[k] = if my_score >= 88 { 1.0 } else { 0.0 }; k += 1;
-    out[k] = if opp_score >= 88 { 1.0 } else { 0.0 }; k += 1;
+    out[k] = ((100 - eff_my).max(0) as f32) / 100.0; k += 1;
+    out[k] = ((100 - eff_opp).max(0) as f32) / 100.0; k += 1;
+    out[k] = if eff_my >= 88 { 1.0 } else { 0.0 }; k += 1;
+    out[k] = if eff_opp >= 88 { 1.0 } else { 0.0 }; k += 1;
     out[k] = opp_est_dw / 60.0; k += 1;
     out[k] = opp_p_le10; k += 1;
     out[k] = ((opp_est_dw - dw as f32) / 40.0).clamp(-2.0, 2.0); k += 1;

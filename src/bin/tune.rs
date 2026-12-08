@@ -39,6 +39,8 @@ fn play_hand_fast(
         phase: Phase::First,
         passes: 0,
         taken: -1,
+        knock_limit: 10,
+        target_score: 100,
         opp_taken_mask: [0, 0],
         opp_disc_mask: [0, 0],
         opp_decl_mask: [0, 0],

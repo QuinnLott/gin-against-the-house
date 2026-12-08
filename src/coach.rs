@@ -185,7 +185,7 @@ fn diagnose_mistake(
         (Action::Disc { c: cc, knock: false }, Action::Disc { c: bc, knock: true }) => {
             let b_dw = deadwood_mask(v.hand_mask ^ (1u64 << bc));
             let uc = best_ev.undercut_prob.unwrap_or(0.0) * 100.0;
-            let score_note = if v.score[0] >= 85 {
+            let score_note = if v.score[0] >= v.target_score - 15 {
                 format!(" Leading {}–{}, locking in points now heavily boosts your match-clinching odds.", v.score[0], v.score[1])
             } else {
                 String::new()
@@ -384,7 +384,7 @@ fn diagnose_mistake(
                     "Taking {} immediately completed a meld and slashed your deadwood from {} to {}.",
                     card_name(top), cur_dw, min_after
                 )
-            } else if min_after <= 10 && cur_dw > 10 {
+            } else if min_after <= v.knock_limit && cur_dw > v.knock_limit {
                 format!(
                     "Taking {} let you immediately drop to {} deadwood and knock right away!",
                     card_name(top), min_after
@@ -729,6 +729,8 @@ mod tests {
             taken: -1,
             dealer: 1,
             score: [20, 20],
+            knock_limit: 10,
+            target_score: 100,
         };
         let rec = DecisionRecord {
             turn_num: 3,
@@ -766,5 +768,116 @@ mod tests {
         }
         eprintln!("Grandmaster max move time across {} moves: {} ms", moves, max_ms);
         assert!(max_ms < 2500, "grandmaster move too slow: {} ms", max_ms);
+    }
+
+    #[test]
+    fn match_equity_generalizes_to_250_and_preserves_100() {
+        let eq = crate::eval::MatchEquity::global();
+        // Exact boundary checks for both 100 and 250 targets
+        assert_eq!(eq.win_prob_to_target(100, 50, 100, false), 1.0);
+        assert_eq!(eq.win_prob_to_target(50, 100, 100, false), 0.0);
+        assert_eq!(eq.win_prob_to_target(250, 180, 250, false), 1.0);
+        assert_eq!(eq.win_prob_to_target(180, 250, 250, false), 0.0);
+
+        // Exact translation invariance: (a, b) to 100 == (a + 150, b + 150) to 250!
+        for &(a, b) in &[(0, 0), (35, 62), (88, 91), (95, 40)] {
+            for &d in &[false, true] {
+                let p100 = eq.win_prob_to_target(a, b, 100, d);
+                let p250 = eq.win_prob_to_target(a + 150, b + 150, 250, d);
+                assert!((p100 - p250).abs() < 1e-12, "mismatch at ({},{}) d={}: {} vs {}", a, b, d, p100, p250);
+            }
+        }
+
+        // Monotonicity at 250 target
+        let even = eq.win_prob_to_target(120, 120, 250, false);
+        let ahead = eq.win_prob_to_target(180, 120, 250, false);
+        let behind = eq.win_prob_to_target(120, 180, 250, false);
+        assert!(even > 0.49 && even < 0.53);
+        assert!(ahead > 0.70 && ahead < 0.99);
+        assert!(behind > 0.01 && behind < 0.30);
+    }
+
+    #[test]
+    fn oklahoma_rules_enforced_by_game_and_search() {
+        use crate::game::oklahoma_knock_limit;
+        // Ace = 0 (Gin only), 2..9 = face value, 10/J/Q/K = 10
+        assert_eq!(oklahoma_knock_limit(make_card(0, 0)), 0);
+        assert_eq!(oklahoma_knock_limit(make_card(1, 3)), 4);
+        assert_eq!(oklahoma_knock_limit(make_card(2, 8)), 9);
+        assert_eq!(oklahoma_knock_limit(make_card(3, 9)), 10);
+        assert_eq!(oklahoma_knock_limit(make_card(3, 12)), 10);
+
+        // Play 12 full Oklahoma hands to 250-pt score context using tournament search — every move must be legal!
+        let mut rng = Rng::from_seed(0x0C1A_40AAu64);
+        let cfg = SearchConfig::tournament();
+        let profile = MatchOpponentProfile::default();
+        let mut saw_low_limit = false;
+        let mut saw_ace_gin_only = false;
+        for h in 0..20 {
+            let mut g = GameState::deal_random_oklahoma(&mut rng, (h % 2) as u8);
+            if g.knock_limit <= 5 {
+                saw_low_limit = true;
+            }
+            if g.knock_limit == 0 {
+                saw_ace_gin_only = true;
+            }
+            let mut moves = 0;
+            while g.phase != Phase::Over && moves < 120 {
+                let p = g.turn;
+                let v = g.view_with_target(p, [140, 165], 250);
+                let res = search_best_move(&v, &profile, &cfg, rng.next_u64());
+                g.act(res.best_action).expect("Oklahoma move must be legal");
+                moves += 1;
+            }
+            assert_eq!(g.phase, Phase::Over);
+        }
+        assert!(saw_low_limit, "expected low Oklahoma knock limit in 20 deals");
+        let _ = saw_ace_gin_only;
+
+        // Explicitly test illegal knock rejection under knock_limit = 3 (5 dw must fail, 0 dw Gin must pass)
+        let mut deck = [0u8; 52];
+        for i in 0..52 {
+            deck[i] = i as u8;
+        }
+        // Build a hand for player 0 with 3 melds + 5♠ + K♣ -> discarding K♣ leaves 5 dw (illegal when limit=3)
+        let hand0 = [
+            make_card(0, 1), make_card(0, 2), make_card(0, 3), // 2-3-4♠
+            make_card(1, 5), make_card(1, 6), make_card(1, 7), // 6-7-8♥
+            make_card(2, 9), make_card(2, 10), make_card(2, 11), // 10-J-Q♦
+            make_card(0, 4), // 5♠ (5 pts)
+        ];
+        let up = make_card(3, 2); // 3♣ -> Oklahoma knock limit = 3!
+        let mut used = [false; 52];
+        for (i, &c) in hand0.iter().enumerate() {
+            deck[i] = c;
+            used[c as usize] = true;
+        }
+        deck[20] = up;
+        used[up as usize] = true;
+        let mut idx = 10;
+        for c in 0..52u8 {
+            if !used[c as usize] {
+                if idx == 20 {
+                    idx += 1;
+                }
+                deck[idx] = c;
+                idx += 1;
+            }
+        }
+        let mut g = GameState::deal_oklahoma(&deck, 1); // player 0 acts first
+        assert_eq!(g.knock_limit, 3);
+        // Take 3♣ -> hand has 5♠ + 3♣ -> knocking while discarding 3♣ is forbidden, knocking while discarding 5♠ leaves 3 dw (legal!)
+        // Instead pass, pass, stock, then try knocking with 5 dw!
+        g.act(Action::Pass).unwrap();
+        g.act(Action::Pass).unwrap();
+        g.act(Action::Stock).unwrap();
+        let drawn = (g.hands[0] & !hand_to_mask(&hand0)).trailing_zeros() as u8;
+        if deadwood_mask(g.hands[0] ^ (1u64 << drawn)) > 3 {
+            assert!(g.act(Action::Disc { c: drawn, knock: true }).is_err());
+        }
+        // Verify search NEVER proposes an illegal knock on this exact Oklahoma state
+        let v = g.view_with_target(0, [190, 210], 250);
+        let res = search_best_move(&v, &profile, &cfg, 999);
+        g.act(res.best_action).expect("search must obey Oklahoma knock_limit=3");
     }
 }

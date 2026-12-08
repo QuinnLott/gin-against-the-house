@@ -20,9 +20,12 @@ const DEFAULT_NONDEALER_WIN_FREQ: [f64; 93] = [
 /// Non-dealer win rate empirically calibrated across 55,942 strong self-play hands.
 const NONDEALER_WIN_RATE: f64 = 0.5116;
 
+/// Maximum exact match score target supported directly in the DP table (supports 100, 250, and any target <= 250 exactly!).
+pub const MAX_MATCH_TARGET: usize = 250;
+
 pub struct MatchEquity {
-    /// win[my_score][opp_score][i_am_dealer ? 1 : 0]
-    table: Box<[[[f64; 2]; 100]; 100]>,
+    /// Flat heap-allocated table: idx = ((a * MAX_MATCH_TARGET) + b) * 2 + d (zero stack usage for WASM safety!)
+    table: Box<[f64]>,
 }
 
 static MATCH_EQ: OnceLock<MatchEquity> = OnceLock::new();
@@ -32,21 +35,24 @@ impl MatchEquity {
         MATCH_EQ.get_or_init(MatchEquity::build_default)
     }
 
+    #[inline(always)]
+    fn idx(a: usize, b: usize, d: usize) -> usize {
+        ((a * MAX_MATCH_TARGET) + b) * 2 + d
+    }
+
     pub fn build(win_freq: &[f64; 93], nondealer_wr: f64) -> Self {
         let total: f64 = win_freq.iter().sum();
         let mut p_k = [0.0f64; 93];
         for k in 1..93 {
             p_k[k] = win_freq[k] / total;
         }
-        let mut table = Box::new([[[0.5f64; 2]; 100]; 100]);
+        let mut table = vec![0.5f64; MAX_MATCH_TARGET * MAX_MATCH_TARGET * 2].into_boxed_slice();
 
         // Backward induction: winner of a hand becomes the next dealer!
-        // When d == 0 (I am non-dealer): I win with prob `nondealer_wr` (becoming dealer=1),
-        // opponent wins with prob `1 - nondealer_wr` (leaving me non-dealer=0).
-        // When d == 1 (I am dealer): I win with prob `1 - nondealer_wr` (staying dealer=1),
-        // opponent wins with prob `nondealer_wr` (leaving me non-dealer=0).
-        for a in (0..100).rev() {
-            for b in (0..100).rev() {
+        // Because winning from (my, opp) to target T depends only on remaining points (T - my, T - opp),
+        // solving once for MAX_MATCH_TARGET = 250 yields exact match equities for EVERY target T <= 250!
+        for a in (0..MAX_MATCH_TARGET).rev() {
+            for b in (0..MAX_MATCH_TARGET).rev() {
                 for d in 0..2 {
                     let p_win = if d == 0 { nondealer_wr } else { 1.0 - nondealer_wr };
                     let p_lose = 1.0 - p_win;
@@ -57,12 +63,20 @@ impl MatchEquity {
                         if pk == 0.0 {
                             continue;
                         }
-                        let w_next = if a + k >= 100 { 1.0 } else { table[a + k][b][1] };
-                        let l_next = if b + k >= 100 { 0.0 } else { table[a][b + k][0] };
+                        let w_next = if a + k >= MAX_MATCH_TARGET {
+                            1.0
+                        } else {
+                            table[Self::idx(a + k, b, 1)]
+                        };
+                        let l_next = if b + k >= MAX_MATCH_TARGET {
+                            0.0
+                        } else {
+                            table[Self::idx(a, b + k, 0)]
+                        };
                         v_win += pk * w_next;
                         v_lose += pk * l_next;
                     }
-                    table[a][b][d] = p_win * v_win + p_lose * v_lose;
+                    table[Self::idx(a, b, d)] = p_win * v_win + p_lose * v_lose;
                 }
             }
         }
@@ -74,19 +88,67 @@ impl MatchEquity {
     }
 
     #[inline(always)]
-    pub fn win_prob(&self, my_score: i32, opp_score: i32, i_am_dealer: bool) -> f64 {
-        if my_score >= 100 {
+    pub fn win_prob_to_target(
+        &self,
+        my_score: i32,
+        opp_score: i32,
+        target: i32,
+        i_am_dealer: bool,
+    ) -> f64 {
+        let target = target.max(1);
+        if my_score >= target {
             return 1.0;
         }
-        if opp_score >= 100 {
+        if opp_score >= target {
             return 0.0;
         }
-        let a = my_score.clamp(0, 99) as usize;
-        let b = opp_score.clamp(0, 99) as usize;
-        self.table[a][b][if i_am_dealer { 1 } else { 0 }]
+        let rem_a = (target - my_score).max(1);
+        let rem_b = (target - opp_score).max(1);
+        let (a, b) = if target <= MAX_MATCH_TARGET as i32 {
+            (
+                (MAX_MATCH_TARGET as i32 - rem_a).clamp(0, MAX_MATCH_TARGET as i32 - 1) as usize,
+                (MAX_MATCH_TARGET as i32 - rem_b).clamp(0, MAX_MATCH_TARGET as i32 - 1) as usize,
+            )
+        } else {
+            let scale = (MAX_MATCH_TARGET as f64) / (target as f64);
+            (
+                ((MAX_MATCH_TARGET as f64) - (rem_a as f64) * scale)
+                    .round()
+                    .clamp(0.0, (MAX_MATCH_TARGET - 1) as f64) as usize,
+                ((MAX_MATCH_TARGET as f64) - (rem_b as f64) * scale)
+                    .round()
+                    .clamp(0.0, (MAX_MATCH_TARGET - 1) as f64) as usize,
+            )
+        };
+        self.table[Self::idx(a, b, if i_am_dealer { 1 } else { 0 })]
+    }
+
+    #[inline(always)]
+    pub fn win_prob(&self, my_score: i32, opp_score: i32, i_am_dealer: bool) -> f64 {
+        self.win_prob_to_target(my_score, opp_score, 100, i_am_dealer)
     }
 
     /// Converts a hand outcome (signed points for `me`, or void) into exact post-hand Match Win Probability!
+    #[inline(always)]
+    pub fn outcome_equity_to_target(
+        &self,
+        my_score: i32,
+        opp_score: i32,
+        target: i32,
+        dealer: u8,
+        me: u8,
+        res: &HandResult,
+    ) -> f64 {
+        if res.kind == ResultKind::Void {
+            return self.win_prob_to_target(my_score, opp_score, target, dealer == me);
+        }
+        if res.winner == me {
+            self.win_prob_to_target(my_score + res.points, opp_score, target, true)
+        } else {
+            self.win_prob_to_target(my_score, opp_score + res.points, target, false)
+        }
+    }
+
     #[inline(always)]
     pub fn outcome_equity(
         &self,
@@ -96,13 +158,25 @@ impl MatchEquity {
         me: u8,
         res: &HandResult,
     ) -> f64 {
-        if res.kind == ResultKind::Void {
-            return self.win_prob(my_score, opp_score, dealer == me);
-        }
-        if res.winner == me {
-            self.win_prob(my_score + res.points, opp_score, true)
+        self.outcome_equity_to_target(my_score, opp_score, 100, dealer, me, res)
+    }
+
+    #[inline(always)]
+    pub fn signed_points_equity_to_target(
+        &self,
+        my_score: i32,
+        opp_score: i32,
+        target: i32,
+        dealer: u8,
+        me: u8,
+        signed_pts: i32,
+    ) -> f64 {
+        if signed_pts == 0 {
+            self.win_prob_to_target(my_score, opp_score, target, dealer == me)
+        } else if signed_pts > 0 {
+            self.win_prob_to_target(my_score + signed_pts, opp_score, target, true)
         } else {
-            self.win_prob(my_score, opp_score + res.points, false)
+            self.win_prob_to_target(my_score, opp_score - signed_pts, target, false)
         }
     }
 
@@ -115,13 +189,7 @@ impl MatchEquity {
         me: u8,
         signed_pts: i32,
     ) -> f64 {
-        if signed_pts == 0 {
-            self.win_prob(my_score, opp_score, dealer == me)
-        } else if signed_pts > 0 {
-            self.win_prob(my_score + signed_pts, opp_score, true)
-        } else {
-            self.win_prob(my_score, opp_score - signed_pts, false)
-        }
+        self.signed_points_equity_to_target(my_score, opp_score, 100, dealer, me, signed_pts)
     }
 }
 
@@ -463,18 +531,24 @@ pub fn fast_discard_danger(
     set_threat + run_threat + w.def_known_adj * known_threat + low_pen
 }
 
-/// Computes the score-aware knock deadwood threshold for rollout play.
+/// Computes the score-aware and rules-aware knock deadwood threshold for rollout play.
 #[inline]
-pub fn dynamic_knock_limit(
+pub fn dynamic_knock_limit_for_rules(
     stage: usize,
     my_score: i32,
     opp_score: i32,
     opp_taken_count: u32,
     arch: OppArchetype,
     w: &ApexWeights,
+    legal_knock_limit: u8,
+    target_score: i32,
 ) -> u8 {
+    let legal = legal_knock_limit.min(10);
+    if legal == 0 {
+        return 0;
+    }
     if arch == OppArchetype::AggressiveKnocker {
-        return 10;
+        return legal;
     }
     let stg = stage as f64;
     let mut limit = if stg <= w.knock_hold_stage {
@@ -493,16 +567,30 @@ pub fn dynamic_knock_limit(
         _ => {}
     }
 
-    // Match score game theory!
-    if my_score >= 92 {
+    // Match score game theory scaled to target_score!
+    let target = target_score.max(20);
+    if my_score >= target - 8 {
         limit += 3.0; // Almost any knock wins the match!
-    } else if my_score >= 85 {
+    } else if my_score >= target - 15 {
         limit += 1.5;
-    } else if opp_score >= 82 && my_score < 68 {
+    } else if opp_score >= target - 18 && my_score < target - 32 {
         limit -= 2.0; // Getting undercut loses the match; hunt lower dw / Gin
     }
 
-    limit.round().clamp(0.0, 10.0) as u8
+    limit.round().clamp(0.0, legal as f64) as u8
+}
+
+/// Computes the score-aware knock deadwood threshold for Standard Gin (knock <= 10, target 100).
+#[inline]
+pub fn dynamic_knock_limit(
+    stage: usize,
+    my_score: i32,
+    opp_score: i32,
+    opp_taken_count: u32,
+    arch: OppArchetype,
+    w: &ApexWeights,
+) -> u8 {
+    dynamic_knock_limit_for_rules(stage, my_score, opp_score, opp_taken_count, arch, w, 10, 100)
 }
 
 /// Blazingly fast O(n) single-pass discard evaluator for an 11-card hand `h11`.
@@ -741,13 +829,15 @@ pub fn apex_rollout_action_with_belief(
         OppArchetype::AggressiveKnocker => (w.def_base + w.def_stage_slope * stage as f64) * 0.45,
         _ => w.def_base + w.def_stage_slope * stage as f64,
     };
-    let k_limit = dynamic_knock_limit(
+    let k_limit = dynamic_knock_limit_for_rules(
         stage,
         my_score,
         opp_score,
         opp_taken.count_ones(),
         arch,
         w,
+        st.knock_limit,
+        st.target_score,
     );
 
     match st.phase {

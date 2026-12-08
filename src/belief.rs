@@ -29,14 +29,23 @@ impl OppArchetype {
     ];
 
     /// Probability that this opponent archetype would have ALREADY knocked (not held)
-    /// if they ended their last turn with `dw` deadwood at `stage` and score `(opp_score, my_score)`.
+    /// if they ended their last turn with `dw` deadwood at `stage`, score `(opp_score, my_score)`,
+    /// legal `knock_limit` (10 Standard, 0..=10 Oklahoma), and `target_score` (100 or 250).
     /// Used for exact Bayesian survival conditioning: survival factor = 1.0 - p_knock.
     #[inline]
-    pub fn prob_would_have_knocked(self, dw: u8, stage: usize, opp_score: i32, my_score: i32) -> f64 {
+    pub fn prob_would_have_knocked_for_rules(
+        self,
+        dw: u8,
+        stage: usize,
+        opp_score: i32,
+        my_score: i32,
+        knock_limit: u8,
+        target_score: i32,
+    ) -> f64 {
         if dw == 0 {
             return 0.995; // Virtually nobody ever passes up Gin!
         }
-        if dw > 10 {
+        if dw > knock_limit {
             return 0.0;
         }
         let mut p: f64 = match self {
@@ -93,12 +102,18 @@ impl OppArchetype {
             }
         };
 
-        if opp_score >= 92 {
+        let target = target_score.max(20);
+        if opp_score >= target - 8 {
             p = (p + 0.25).min(0.96);
-        } else if my_score >= 88 && opp_score < 70 {
+        } else if my_score >= target - 12 && opp_score < target - 30 {
             p *= 0.45;
         }
         p.clamp(0.0, 0.995)
+    }
+
+    #[inline]
+    pub fn prob_would_have_knocked(self, dw: u8, stage: usize, opp_score: i32, my_score: i32) -> f64 {
+        self.prob_would_have_knocked_for_rules(dw, stage, opp_score, my_score, 10, 100)
     }
 }
 
@@ -200,6 +215,8 @@ pub struct PublicInfo {
     pub stage: usize,
     pub my_score: i32,
     pub opp_score: i32,
+    pub knock_limit: u8,
+    pub target_score: i32,
     /// Analytical (or neural-fused) per-card probability that opponent currently holds card `c`.
     pub hold_prob: [f64; 52],
     /// Analytical (or neural-fused) per-card danger score in [0.0, 1.0] that discarding `c` helps opponent.
@@ -402,6 +419,8 @@ impl PublicInfo {
             stage,
             my_score: v.score[0],
             opp_score: v.score[1],
+            knock_limit: v.knock_limit.min(10),
+            target_score: v.target_score.max(20),
             hold_prob: [0.0; 52],
             card_danger: [0.0; 52],
             archetype_weights,
@@ -621,16 +640,30 @@ fn importance_weight(info: &PublicInfo, h_mask: u64, arch: OppArchetype) -> (f64
             } else {
                 0.75
             };
-        } else if age <= 4 && info.stage <= 9 && card_pts(td.c) <= 3 && dw <= 16 && dw > 10 {
+        } else if age <= 4
+            && info.stage <= 9
+            && card_pts(td.c) <= 3
+            && info.knock_limit >= 2
+            && dw <= info.knock_limit.saturating_add(6)
+            && dw > info.knock_limit
+        {
             // Opponent declined A/2/3 early when taking it could drop them right into a clean knock!
             w *= 0.62;
         }
     }
 
     // 4. Calibrated no-knock survival conditioning!
-    // Crucially: strong opponents SIT on 1..10 deadwood mid/late game!
+    // Crucially: strong opponents SIT on 1..knock_limit deadwood mid/late game,
+    // and under Oklahoma rules hands > knock_limit are NOT legally knockable!
     if info.opp_turns > 0 {
-        let p_knock = arch.prob_would_have_knocked(dw, info.stage, info.opp_score, info.my_score);
+        let p_knock = arch.prob_would_have_knocked_for_rules(
+            dw,
+            info.stage,
+            info.opp_score,
+            info.my_score,
+            info.knock_limit,
+            info.target_score,
+        );
         w *= (1.0 - p_knock).max(0.01);
     }
 

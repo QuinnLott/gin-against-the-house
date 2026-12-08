@@ -74,6 +74,17 @@ pub struct HandResult {
     pub dw: [u8; 2],
 }
 
+/// Oklahoma Gin knock ceiling from the opening upcard:
+/// Ace = 0 (Gin only), 2..=9 = face value, 10/J/Q/K = 10.
+#[inline(always)]
+pub const fn oklahoma_knock_limit(up: u8) -> u8 {
+    if up % 13 == 0 {
+        0
+    } else {
+        card_pts(up)
+    }
+}
+
 /// Public + private view passed to any bot or coach evaluator (strictly imperfect info!).
 #[derive(Clone, Debug)]
 pub struct PlayerView {
@@ -89,6 +100,10 @@ pub struct PlayerView {
     pub dealer: u8,
     /// Match scores: [my_score, opp_score]
     pub score: [i32; 2],
+    /// Maximum legal deadwood to knock on this hand (10 for Standard, 0..=10 for Oklahoma).
+    pub knock_limit: u8,
+    /// Match winning score target (100 for Standard, 250 for Long match).
+    pub target_score: i32,
 }
 
 impl PlayerView {
@@ -111,11 +126,20 @@ pub struct GameState {
     pub phase: Phase,
     pub passes: u8,
     pub taken: i8,
+    pub knock_limit: u8,
     pub result: Option<HandResult>,
 }
 
 impl GameState {
     pub fn deal(deck: &[u8; 52], dealer: u8) -> Self {
+        Self::deal_with_limit(deck, dealer, 10)
+    }
+
+    pub fn deal_oklahoma(deck: &[u8; 52], dealer: u8) -> Self {
+        Self::deal_with_limit(deck, dealer, oklahoma_knock_limit(deck[20]))
+    }
+
+    pub fn deal_with_limit(deck: &[u8; 52], dealer: u8, knock_limit: u8) -> Self {
         let h0 = hand_to_mask(&deck[0..10]);
         let h1 = hand_to_mask(&deck[10..20]);
         let up = deck[20];
@@ -130,6 +154,7 @@ impl GameState {
             phase: Phase::First,
             passes: 0,
             taken: -1,
+            knock_limit: knock_limit.min(10),
             result: None,
         }
     }
@@ -143,7 +168,20 @@ impl GameState {
         Self::deal(&deck, dealer)
     }
 
+    pub fn deal_random_oklahoma(rng: &mut Rng, dealer: u8) -> Self {
+        let mut deck = [0u8; 52];
+        for i in 0..52 {
+            deck[i] = i as u8;
+        }
+        rng.shuffle(&mut deck);
+        Self::deal_oklahoma(&deck, dealer)
+    }
+
     pub fn view(&self, p: u8, match_score: [i32; 2]) -> PlayerView {
+        self.view_with_target(p, match_score, 100)
+    }
+
+    pub fn view_with_target(&self, p: u8, match_score: [i32; 2], target_score: i32) -> PlayerView {
         let mask = self.hands[p as usize];
         let mut hand = Vec::with_capacity(11);
         let mut m = mask;
@@ -164,6 +202,8 @@ impl GameState {
             taken: self.taken,
             dealer: self.dealer,
             score: [match_score[p as usize], match_score[(1 - p) as usize]],
+            knock_limit: self.knock_limit,
+            target_score: target_score.max(20),
         }
     }
 
@@ -208,8 +248,8 @@ impl GameState {
                     return Err(format!("illegal disc {} in {:?}", c, self.phase));
                 }
                 let next_mask = self.hands[p] & !(1u64 << c);
-                if knock && deadwood_mask(next_mask) > 10 {
-                    return Err("illegal knock with deadwood > 10".to_string());
+                if knock && deadwood_mask(next_mask) > self.knock_limit {
+                    return Err(format!("illegal knock with deadwood > {}", self.knock_limit));
                 }
                 self.hands[p] = next_mask;
                 self.pile.push(c);
@@ -310,6 +350,8 @@ pub struct FastState {
     pub phase: Phase,
     pub passes: u8,
     pub taken: i8,
+    pub knock_limit: u8,
+    pub target_score: i32,
     pub opp_taken_mask: [u64; 2], // known held taken cards of each player
     pub opp_disc_mask: [u64; 2],  // cards discarded by each player (for fast in-rollout defense!)
     pub opp_decl_mask: [u64; 2],  // cards declined by each player
@@ -339,6 +381,8 @@ impl FastState {
             phase: v.phase,
             passes: if v.phase == Phase::First && v.me == v.dealer { 1 } else { 0 },
             taken: v.taken,
+            knock_limit: v.knock_limit.min(10),
+            target_score: v.target_score.max(20),
             opp_taken_mask: [0, 0],
             opp_disc_mask: [0, 0],
             opp_decl_mask: [0, 0],

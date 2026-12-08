@@ -80,6 +80,7 @@ button.cap{text-decoration:underline;text-decoration-color:var(--line);text-unde
     <div class="bar-mid">
       <button class="link" id="openRules" type="button">Rules</button>
       <button class="link engine-pill" id="openCoachTop" type="button" hidden>Mistakes</button>
+      <span class="engine-badge" id="rulesBadge" hidden></span>
       <span class="engine-badge" id="engineBadge" title="Local Rust Apex Engine">Apex</span>
     </div>
     <div class="score right"><span>House</span><b id="sHouse">0</b><i class="track"><i id="tHouse"></i></i></div>
@@ -99,6 +100,7 @@ button.cap{text-decoration:underline;text-decoration-color:var(--line);text-unde
 .bar-mid{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:center}
 .engine-badge{font-size:12px;letter-spacing:.04em;text-transform:uppercase;padding:3px 9px;border-radius:999px;border:1px solid var(--line);color:var(--ink2);font-feature-settings:"lnum","tnum"}
 .engine-badge.live{border-color:rgba(140,224,168,.45);color:#c9f5d7;background:rgba(140,224,168,.08)}
+.engine-badge.warn{border-color:rgba(245,213,139,.48);color:#fae2a8;background:rgba(245,213,139,.08)}
 .engine-pill{color:#f5d58b;text-decoration-color:rgba(245,213,139,.45)}
 #say .coach-note{display:block;margin-top:6px;font-style:normal;font-size:14px;color:var(--ink2)}
 .btn.warn{border-color:rgba(245,213,139,.65);color:#fae2a8}
@@ -110,6 +112,7 @@ dialog p{margin:0 0 12px;color:var(--ink2)}
 dialog .row{display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;margin-top:18px}
 .engine-box{margin:14px 0 4px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:rgba(255,255,255,.03)}
 .engine-box label{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:15px;color:var(--ink)}
+.engine-box label+label{margin-top:8px;padding-top:8px;border-top:1px solid rgba(241,246,240,.1)}
 .engine-box select{background:var(--deep);color:var(--ink);border:1px solid rgba(241,246,240,.35);border-radius:8px;padding:5px 10px;font:inherit;font-size:14px}
 .engine-telemetry{margin-top:8px;font-size:13px;color:var(--ink3);font-feature-settings:"lnum","tnum"}
 
@@ -165,11 +168,25 @@ dialog.coach[open]{display:flex}
 </style>
 <dialog id="rules">
   <h2>Rules at this table</h2>
-  <p>Knock with 10 or less in deadwood. Gin scores 25 plus the other hand's deadwood. An undercut scores 25 plus the difference. Aces are low, the winner of a hand deals the next, and the first to 100 takes the match.</p>
+  <p>In Standard Gin you can knock with 10 or less in deadwood; in Oklahoma Gin the opening upcard sets the knock limit for the hand (2–9 face value, 10/J/Q/K = 10, Ace = Gin only). Gin scores 25 plus the other hand's deadwood. An undercut scores 25 plus the difference. Aces are low, the winner of a hand deals the next, and the first to the match target (100 or 250) takes the match.</p>
   <p>Tap the stock or the top discard to draw. Tap a card to lift it, then tap it again to throw it. The count under the discards opens the pile so you can read what has gone.</p>
   <p>You arrange your own hand: drag a card to move it. Only cards you have put side by side count as a meld, and a knock scores the melds as you laid them out. Choose Sort for me to hand that job back.</p>
   <p>The House never sees your cards. Powered by a multi-threaded Rust Apex engine, it builds a calibrated Bayesian belief over your hand from every pickup, discard, and pass, evaluates joint 2-ply plans and exact knock showdowns across tens of thousands of worlds, and audits your mistakes after every hand.</p>
   <div class="engine-box">
+    <label for="rulesVariant">
+      <span>Rules Variant</span>
+      <select id="rulesVariant">
+        <option value="standard">Standard Gin (Knock ≤ 10)</option>
+        <option value="oklahoma">Oklahoma (Upcard Sets Knock)</option>
+      </select>
+    </label>
+    <label for="matchTarget">
+      <span>Match Target</span>
+      <select id="matchTarget">
+        <option value="100">100 Points (Standard)</option>
+        <option value="250">250 Points (Long Match)</option>
+      </select>
+    </label>
     <label for="engineMode">
       <span>House Engine</span>
       <select id="engineMode">
@@ -177,6 +194,7 @@ dialog.coach[open]{display:flex}
         <option value="original">Original House (Legacy makeBot)</option>
       </select>
     </label>
+    <div class="engine-telemetry" id="rulesHint" hidden></div>
     <div class="engine-telemetry" id="engineTelemetry">Initializing Tier 3 engine…</div>
   </div>
   <p style="margin-top:12px">Card faces by Adrian Kennard, released to the public domain.</p>
@@ -206,6 +224,7 @@ dialog.coach[open]{display:flex}
   const RANKS = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
   const SUITS = ['♠', '♥', '♦', '♣'];
   const pts = c => PTS[c % 13];
+  const oklahomaLimit = c => (c % 13 === 0 ? 0 : PTS[c % 13]);
   const cardName = c => RANKS[c % 13] + SUITS[(c / 13) | 0];
 
   const POS = new Int8Array(52).fill(-1);
@@ -378,7 +397,8 @@ dialog.coach[open]{display:flex}
     return { groups, dw: total - best[n], melds: groups.filter(g => g.kind === 'meld').map(g => g.cards.slice()) };
   }
 
-  function laidOut(h, melds) {
+  function laidOut(h, melds, limit) {
+    const lim = limit === undefined ? 10 : limit;
     const used = [];
     for (const m of melds) {
       if (!isMeld(m)) return false;
@@ -387,7 +407,7 @@ dialog.coach[open]{display:flex}
         used.push(c);
       }
     }
-    return h.reduce((a, c) => a + (used.includes(c) ? 0 : pts(c)), 0) <= 10;
+    return h.reduce((a, c) => a + (used.includes(c) ? 0 : pts(c)), 0) <= lim;
   }
 
   function settle(st, k, laid) {
@@ -417,7 +437,8 @@ dialog.coach[open]{display:flex}
     return Object.assign(res, { type: 'knock', winner: k, points: def.dw - ka.dw });
   }
 
-  function deal(deck, dealer) {
+  function deal(deck, dealer, knockLimit) {
+    const lim = knockLimit === undefined ? 10 : Math.max(0, Math.min(10, knockLimit | 0));
     return {
       hands: [deck.slice(0, 10), deck.slice(10, 20)],
       pile: [deck[20]],
@@ -429,6 +450,7 @@ dialog.coach[open]{display:flex}
       phase: 'first',
       passes: 0,
       taken: -1,
+      knockLimit: lim,
       result: null
     };
   }
@@ -457,7 +479,8 @@ dialog.coach[open]{display:flex}
       const i = h.indexOf(a.c);
       if (st.phase !== 'disc' || i < 0 || a.c === st.taken) bad();
       h.splice(i, 1);
-      if (a.knock && (a.melds ? !laidOut(h, a.melds) : deadwood(h, 10) > 10)) { h.push(a.c); bad(); }
+      const lim = st.knockLimit === undefined ? 10 : st.knockLimit;
+      if (a.knock && (a.melds ? !laidOut(h, a.melds, lim) : deadwood(h, 10) > lim)) { h.push(a.c); bad(); }
       st.pile.push(a.c);
       st.log.push({ p, t: 'disc', c: a.c, knock: !!a.knock });
       if (a.knock) {
@@ -484,7 +507,8 @@ dialog.coach[open]{display:flex}
       stockCount: st.stock.length,
       phase: st.phase,
       taken: st.taken,
-      dealer: st.dealer
+      dealer: st.dealer,
+      knockLimit: st.knockLimit === undefined ? 10 : st.knockLimit
     };
   }
 
@@ -502,7 +526,8 @@ dialog.coach[open]{display:flex}
       const d = deadwoodWithout(h, h.length, i);
       if (d < bd || (d === bd && pts(h[i]) > pts(best))) { bd = d; best = h[i]; }
     }
-    return { t: 'disc', c: best, knock: bd <= 10 };
+    const legal = v.knockLimit === undefined ? 10 : v.knockLimit;
+    return { t: 'disc', c: best, knock: bd <= legal };
   }
 
   // Tunable rule-of-thumb player. With no options it is the baseline. "hold", "slope"
@@ -555,7 +580,8 @@ dialog.coach[open]{display:flex}
         if (s < bs || (s === bs && pts(h[i]) > pts(h[best]))) { bs = s; best = i; }
       }
       const left = dws[best];
-      const limit = stage <= P.hold ? 10 : Math.max(P.floor, 10 - P.slope * (stage - P.hold));
+      const legal = v.knockLimit === undefined ? 10 : v.knockLimit;
+      const limit = Math.min(legal, stage <= P.hold ? 10 : Math.max(P.floor, 10 - P.slope * (stage - P.hold)));
       return { t: 'disc', c: h[best], knock: left === 0 || left <= limit };
     };
   }
@@ -609,31 +635,43 @@ dialog.coach[open]{display:flex}
     for (const c of known) free[c] = 0;
     const unseen = [];
     for (let c = 0; c < 52; c++) if (free[c]) unseen.push(c);
-    return { known: Array.from(known), discs, declined, free, unseen, oppTurns, n: v.log.length, stage: 31 - v.stockCount };
+    const knockLimit = v.knockLimit === undefined ? 10 : v.knockLimit;
+    return { known: Array.from(known), discs, declined, free, unseen, oppTurns, n: v.log.length, stage: 31 - v.stockCount, knockLimit };
   }
 
   const PLUS = { hold: 10, slope: 10, floor: 0, keep: 3, keepFade: 0.1 };
 
   // How often a decided hand between strong players was worth n points (4,060 hands).
   const SIZES = [0, 65, 54, 47, 66, 55, 55, 75, 59, 48, 67, 56, 58, 58, 45, 49, 45, 48, 50, 60, 53, 45, 40, 47, 55, 83, 239, 187, 193, 184, 147, 143, 122, 129, 103, 97, 107, 84, 80, 80, 68, 66, 64, 54, 43, 33, 47, 42, 31, 28, 26, 20, 20, 22, 18, 22, 16, 16, 9, 9, 16, 14, 6, 8, 8, 17, 2, 4, 4, 5, 5, 3, 2, 5, 7, 4, 1, 3, 0, 1, 0, 3, 1, 0, 5, 0, 0, 0, 0, 2, 1, 1];
+  const MAX_TARGET = 250;
   let WIN = null;
 
-  // Chance of taking a match to 100 from each score pair, by backward induction.
+  // Chance of taking a match to any target <= 250 from each score pair, by backward induction.
   function winTable() {
     if (WIN) return WIN;
     const total = SIZES.reduce((a, b) => a + b, 0);
-    WIN = new Float64Array(10000);
-    for (let a = 99; a >= 0; a--) {
-      for (let b = 99; b >= 0; b--) {
+    WIN = new Float64Array(MAX_TARGET * MAX_TARGET);
+    for (let a = MAX_TARGET - 1; a >= 0; a--) {
+      for (let b = MAX_TARGET - 1; b >= 0; b--) {
         let v = 0;
         for (let k = 1; k < SIZES.length; k++) {
           if (!SIZES[k]) continue;
-          v += SIZES[k] * ((a + k >= 100 ? 1 : WIN[(a + k) * 100 + b]) + (b + k >= 100 ? 0 : WIN[a * 100 + b + k]));
+          v += SIZES[k] * ((a + k >= MAX_TARGET ? 1 : WIN[(a + k) * MAX_TARGET + b]) + (b + k >= MAX_TARGET ? 0 : WIN[a * MAX_TARGET + b + k]));
         }
-        WIN[a * 100 + b] = v / (2 * total);
+        WIN[a * MAX_TARGET + b] = v / (2 * total);
       }
     }
     return WIN;
+  }
+
+  function winProb(a, b, target) {
+    const t = Math.max(1, target || 100);
+    if (a >= t) return 1;
+    if (b >= t) return 0;
+    const T = winTable();
+    const ea = Math.max(0, Math.min(MAX_TARGET - 1, MAX_TARGET - (t - a)));
+    const eb = Math.max(0, Math.min(MAX_TARGET - 1, MAX_TARGET - (t - b)));
+    return T[ea * MAX_TARGET + eb];
   }
 
   const DEFAULTS = {
@@ -704,7 +742,7 @@ dialog.coach[open]{display:flex}
     }
     for (const p of info.known) if (!melds3(has, p)) w *= cfg.wPick;
     const sitting = holds && dw > 0 && info.stage > PLUS.hold;
-    if (info.oppTurns > 0 && dw <= 10 && !sitting) w *= cfg.wNoKnock;
+    if (info.oppTurns > 0 && dw <= info.knockLimit && !sitting) w *= cfg.wNoKnock;
     return { cards, has, dw, w };
   }
 
@@ -746,6 +784,7 @@ dialog.coach[open]{display:flex}
         phase: v.phase,
         passes: v.phase === 'first' && v.me === v.dealer ? 1 : 0,
         taken: v.taken,
+        knockLimit: v.knockLimit === undefined ? 10 : v.knockLimit,
         result: null
       };
       st.hands[v.me] = v.hand.slice();
@@ -755,10 +794,11 @@ dialog.coach[open]{display:flex}
       const r = st.result;
       if (!cfg.match) return r.type === 'void' ? 0 : r.winner === v.me ? r.points : -r.points;
       // Score the hand by what it does to the odds of winning the match.
-      const T = winTable(), a = Math.min(99, v.score ? v.score[0] : 0), b = Math.min(99, v.score ? v.score[1] : 0);
-      if (r.type === 'void') return T[a * 100 + b];
-      if (r.winner === v.me) return a + r.points >= 100 ? 1 : T[(a + r.points) * 100 + b];
-      return b + r.points >= 100 ? 0 : T[a * 100 + b + r.points];
+      const target = v.targetScore || 100;
+      const a = v.score ? v.score[0] : 0, b = v.score ? v.score[1] : 0;
+      if (r.type === 'void') return winProb(a, b, target);
+      if (r.winner === v.me) return winProb(a + r.points, b, target);
+      return winProb(a, b + r.points, target);
     }
 
     // Scout worlds choose the challengers; fresh worlds then confirm one against the
@@ -824,8 +864,9 @@ dialog.coach[open]{display:flex}
         opts.push({ c: h[i], dw });
       }
       const cands = [];
+      const legal = v.knockLimit === undefined ? 10 : v.knockLimit;
       for (const o of opts) {
-        if (o.dw <= 10) cands.push({ t: 'disc', c: o.c, knock: true });
+        if (o.dw <= legal) cands.push({ t: 'disc', c: o.c, knock: true });
         if (o.dw <= low + cfg.prune) cands.push({ t: 'disc', c: o.c, knock: false });
       }
       return pick(v, info, cands);
@@ -834,7 +875,7 @@ dialog.coach[open]{display:flex}
   }
 
   const api = {
-    pts, cardName, deadwood, analyze, arrange, defendBest, deal, act, view, baseline, makePolicy, makeBot, winTable, DEFAULTS, PLUS
+    pts, oklahomaLimit, cardName, deadwood, analyze, arrange, defendBest, deal, act, view, baseline, makePolicy, makeBot, winTable, winProb, DEFAULTS, PLUS
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Gin = api;
@@ -961,8 +1002,27 @@ dialog.coach[open]{display:flex}
 
   function updateEngineUi() {
     const badge = $('engineBadge'), tel = $('engineTelemetry'), sel = $('engineMode');
+    const rv = $('rulesVariant'), mt = $('matchTarget'), hint = $('rulesHint');
     const mode = (G && G.engineMode) || 'apex';
+    const variant = (G && G.rulesVariant) || 'standard';
+    const target = (G && G.targetScore) || 100;
     if (sel && sel.value !== mode) sel.value = mode;
+    if (rv && rv.value !== variant) rv.value = variant;
+    if (mt && Number(mt.value) !== target) mt.value = String(target);
+    if (hint) {
+      const hasHand = G && G.st && typeof G.st.up === 'number';
+      const pendingHand = hasHand && G.st.phase !== 'over' && G.st.log && G.st.log.length > 0;
+      const expectedLim = hasHand ? (variant === 'oklahoma' ? Gin.oklahomaLimit(G.st.up) : 10) : 10;
+      const curLim = hasHand && typeof G.st.knockLimit === 'number' ? G.st.knockLimit : 10;
+      if (pendingHand && curLim !== expectedLim) {
+        hint.hidden = false;
+        const curTxt = curLim === 0 ? 'Gin only' : ('Knock ≤ ' + curLim);
+        hint.textContent = 'Current hand stays at ' + curTxt + '; ' + (variant === 'oklahoma' ? 'Oklahoma' : 'Standard') + ' rules apply on the next hand (or start a new match).';
+      } else {
+        hint.hidden = true;
+        hint.textContent = '';
+      }
+    }
     if (serverOnline) {
       badge.classList.add('live');
       if (mode === 'apex') {
@@ -1089,6 +1149,9 @@ dialog.coach[open]{display:flex}
     if (!G.decisions) G.decisions = [];
     if (!G.matchReports) G.matchReports = [];
     if (!G.engineMode) G.engineMode = 'apex';
+    if (!G.rulesVariant) G.rulesVariant = 'standard';
+    if (typeof G.targetScore !== 'number' || (G.targetScore !== 100 && G.targetScore !== 250)) G.targetScore = 100;
+    if (G.st && typeof G.st.knockLimit !== 'number') G.st.knockLimit = 10;
     if (typeof G.turnCounter !== 'number') G.turnCounter = 1;
   }
 
@@ -1198,7 +1261,7 @@ dialog.coach[open]{display:flex}
       }
       G.score[st.result.winner] += st.result.points;
       G.dealer = st.result.winner;
-      G.done = G.score[st.result.winner] >= 100;
+      G.done = G.score[st.result.winner] >= (G.targetScore || 100);
     }
     requestHandAnalysis();
   }
@@ -1206,9 +1269,12 @@ dialog.coach[open]{display:flex}
   function newMatch() {
     const prevManual = G ? G.manual : true;
     const prevMode = (G && G.engineMode) || 'apex';
+    const prevRules = (G && G.rulesVariant) || 'standard';
+    const prevTarget = (G && G.targetScore) || 100;
     G = {
       score: [0, 0], dealer: HOUSE, done: false, dealt: 21, manual: prevManual,
-      engineMode: prevMode, oppProfile: defaultOppProfile(), matchReports: [],
+      engineMode: prevMode, rulesVariant: prevRules, targetScore: prevTarget,
+      oppProfile: defaultOppProfile(), matchReports: [],
       decisions: [], lastReport: null, turnCounter: 1
     };
     updateEngineUi();
@@ -1221,7 +1287,9 @@ dialog.coach[open]{display:flex}
     peek = false;
     coachLoading = false;
     ensureCoachState();
-    const st = G.st = Gin.deal(shuffle(), G.dealer), nd = 1 - G.dealer;
+    const deck = shuffle();
+    const lim = G.rulesVariant === 'oklahoma' ? Gin.oklahomaLimit(deck[20]) : 10;
+    const st = G.st = Gin.deal(deck, G.dealer, lim), nd = 1 - G.dealer;
     G.order = [];
     for (let i = 0; i < 10; i++) G.order.push(st.hands[nd][i], st.hands[G.dealer][i]);
     G.order.push(st.up);
@@ -1244,7 +1312,14 @@ dialog.coach[open]{display:flex}
       await wait(k === 21 ? 420 : 64);
     }
     if (my !== gen) return;
-    G.msg = G.dealer === HOUSE ? 'The House dealt.' : 'You dealt.';
+    const dealtBy = G.dealer === HOUSE ? 'The House dealt.' : 'You dealt.';
+    if (G.rulesVariant === 'oklahoma') {
+      G.msg = dealtBy + (st.knockLimit === 0
+        ? ' Ace upcard — Gin only.'
+        : ' Upcard ' + nm(st.up) + ' — knock with ' + st.knockLimit + ' or less.');
+    } else {
+      G.msg = dealtBy;
+    }
     busy = false;
     after();
     for (let c = 0; c < 52; c++) new Image().src = path(c);
@@ -1266,6 +1341,8 @@ dialog.coach[open]{display:flex}
       const st = G.st, t0 = performance.now();
       const seen = Gin.view(st, HOUSE);
       seen.score = [G.score[HOUSE], G.score[YOU]];
+      seen.knockLimit = typeof st.knockLimit === 'number' ? st.knockLimit : 10;
+      seen.targetScore = G.targetScore || 100;
       const a = await askHouse(seen);
       if (my !== gen) return;
       await wait(Math.max(0, 560 - (performance.now() - t0)));
@@ -1294,6 +1371,8 @@ dialog.coach[open]{display:flex}
     // Snapshot the player's true imperfect-information view BEFORE mutating state!
     const preView = Gin.view(st, YOU);
     preView.score = [G.score[YOU], G.score[HOUSE]];
+    preView.knockLimit = typeof st.knockLimit === 'number' ? st.knockLimit : 10;
+    preView.targetScore = G.targetScore || 100;
     const prePhase = st.phase;
     let manualLaidDw = null, manualBestDw = null;
     if (a.t === 'disc' && a.knock && a.melds) {
@@ -1609,7 +1688,7 @@ dialog.coach[open]{display:flex}
       }
     }
     if (r.knocker === YOU && r.best < r.dw[YOU]) d += ' Your best layout left ' + r.best + '.';
-    if (G.done) d += ' ' + (G.score[YOU] >= 100 ? 'You take the match.' : 'The House takes the match.');
+    if (G.done) d += ' ' + (G.score[YOU] >= (G.targetScore || 100) ? 'You take the match.' : 'The House takes the match.');
     let coachLine = '';
     if (coachLoading) {
       coachLine = '<span class="coach-note">Apex Coach is auditing your hand…</span>';
@@ -1643,14 +1722,35 @@ dialog.coach[open]{display:flex}
     const pile = st.pile.filter(c => !pending.has(c));
     const open = peek && pile.length > 1;
 
+    const target = G.targetScore || 100;
+    const knockLim = typeof st.knockLimit === 'number' ? st.knockLimit : 10;
     $('zStock').classList.toggle('live', canStock);
     $('zDiscard').classList.toggle('live', canTake || (canThrow && G.sel >= 0));
     $('sYou').textContent = G.score[YOU];
     $('sHouse').textContent = G.score[HOUSE];
-    $('tYou').style.width = Math.min(100, G.score[YOU]) + '%';
-    $('tHouse').style.width = Math.min(100, G.score[HOUSE]) + '%';
+    $('tYou').style.width = Math.min(100, (G.score[YOU] / target) * 100) + '%';
+    $('tHouse').style.width = Math.min(100, (G.score[HOUSE] / target) * 100) + '%';
     $('capStock').textContent = over || G.dealt < 21 ? '' : st.stock.length + ' left';
     $('capPile').textContent = over || pile.length < 2 ? '' : open ? 'Stack them' : pile.length + ' thrown';
+
+    const rulesBadge = $('rulesBadge');
+    const isOk = G.rulesVariant === 'oklahoma' || knockLim < 10;
+    if (isOk || target !== 100) {
+      rulesBadge.hidden = false;
+      const parts = [];
+      if (isOk) {
+        parts.push(G.dealt < 21 ? 'Oklahoma' : (knockLim === 0 ? 'Gin only' : 'Knock ≤ ' + knockLim));
+      }
+      if (target !== 100) parts.push('To ' + target);
+      rulesBadge.textContent = parts.join(' · ');
+      rulesBadge.classList.toggle('warn', isOk && G.dealt >= 21 && knockLim <= 4);
+      rulesBadge.title = isOk
+        ? ('Oklahoma Gin: opening upcard ' + nm(st.up) + (knockLim === 0 ? ' (Gin only)' : (' sets knock limit ≤ ' + knockLim)) + ' · Match to ' + target)
+        : ('Standard Gin · Match to ' + target);
+    } else {
+      rulesBadge.hidden = true;
+      rulesBadge.classList.remove('warn');
+    }
 
     // Top bar quick-access Mistakes link once any hand has been analyzed
     const topCoach = $('openCoachTop');
@@ -1690,7 +1790,7 @@ dialog.coach[open]{display:flex}
     else if (canThrow && G.sel >= 0) {
       const left = deadwoodNow(G.sel);
       if (left === 0) acts = btn('discard', 'Throw ' + nm(G.sel)) + btn('knock', 'Gin', 'pri');
-      else if (left <= 10) acts = btn('knock', 'Knock with ' + left) + btn('discard', 'Throw ' + nm(G.sel), 'pri');
+      else if (left <= knockLim) acts = btn('knock', 'Knock with ' + left) + btn('discard', 'Throw ' + nm(G.sel), 'pri');
       else acts = btn('discard', 'Throw ' + nm(G.sel), 'pri');
     }
     if ($('acts').innerHTML !== acts) $('acts').innerHTML = acts;
@@ -1837,6 +1937,29 @@ dialog.coach[open]{display:flex}
     G.engineMode = e.target.value;
     save();
     updateEngineUi();
+  });
+  $('rulesVariant').addEventListener('change', e => {
+    if (!G) return;
+    G.rulesVariant = e.target.value === 'oklahoma' ? 'oklahoma' : 'standard';
+    if (G.st && G.st.phase === 'first' && (!G.st.log || G.st.log.length === 0)) {
+      G.st.knockLimit = G.rulesVariant === 'oklahoma' ? Gin.oklahomaLimit(G.st.up) : 10;
+      const dealtBy = G.dealer === HOUSE ? 'The House dealt.' : 'You dealt.';
+      G.msg = G.rulesVariant === 'oklahoma'
+        ? (dealtBy + (G.st.knockLimit === 0 ? ' Ace upcard — Gin only.' : ' Upcard ' + nm(G.st.up) + ' — knock with ' + G.st.knockLimit + ' or less.'))
+        : dealtBy;
+    }
+    save();
+    updateEngineUi();
+    render();
+  });
+  $('matchTarget').addEventListener('change', e => {
+    if (!G) return;
+    const t = Number(e.target.value) === 250 ? 250 : 100;
+    G.targetScore = t;
+    G.done = G.score[YOU] >= t || G.score[HOUSE] >= t;
+    save();
+    updateEngineUi();
+    render();
   });
   $('capPile').addEventListener('click', () => {
     peek = !peek;

@@ -41,7 +41,11 @@ pub fn endgame_policy_action(
     end_w.def_dead_bonus = 2.60;
 
     // Final-turn knock threshold (just before void wall!) vs penultimate turns
-    let k_limit: u8 = if rem_stock <= 2 {
+    let target = st.target_score.max(20);
+    let legal = st.knock_limit.min(10) as i32;
+    let k_limit: u8 = if legal == 0 {
+        0
+    } else if rem_stock <= 2 {
         // Last discard before void! No more draws exist; knock with solid low dw, avoid 8..10 traps unless desperate
         let base: i32 = match arch {
             OppArchetype::AggressiveKnocker => 9,
@@ -50,12 +54,12 @@ pub fn endgame_policy_action(
             OppArchetype::BalancedExpert => 6,
         };
         let mut lim = base - (opp_taken.count_ones() as i32);
-        if my_score >= 92 {
+        if my_score >= target - 8 {
             lim += 3;
-        } else if opp_score >= 90 && my_score < 75 {
+        } else if opp_score >= target - 10 && my_score < target - 25 {
             lim -= 2;
         }
-        lim.clamp(1, 10) as u8
+        lim.clamp(1.min(legal), legal) as u8
     } else {
         let base: i32 = match arch {
             OppArchetype::AggressiveKnocker => 8,
@@ -64,10 +68,10 @@ pub fn endgame_policy_action(
             OppArchetype::BalancedExpert => 4,
         };
         let mut lim = base - (opp_taken.count_ones() as i32);
-        if my_score >= 93 {
+        if my_score >= target - 7 {
             lim += 3;
         }
-        lim.clamp(0, 10) as u8
+        lim.clamp(0, legal) as u8
     };
 
     match st.phase {
@@ -141,13 +145,20 @@ pub fn eval_endgame_world(
     // 1. Exact showdown if knocking now or (Take -> Knock)!
     if let Some((k_dw, k_melds)) = knock_info {
         let signed_pts = settle_knock_fast(*k_dw, k_melds, world.opp_mask);
-        let wp = eq.signed_points_equity(v.score[0], v.score[1], v.dealer, v.me, signed_pts);
+        let wp = eq.signed_points_equity_to_target(
+            v.score[0],
+            v.score[1],
+            v.target_score,
+            v.dealer,
+            v.me,
+            signed_pts,
+        );
         return (wp, signed_pts as f64, *k_dw > 0 && signed_pts < 0, *k_dw == 0);
     }
 
     // 2. Exact guaranteed void if discarding without knocking when stock == 2!
     if v.stock_count <= 2 && matches!(root_action, Action::Disc { knock: false, .. }) {
-        let wp = eq.win_prob(v.score[0], v.score[1], v.dealer == v.me);
+        let wp = eq.win_prob_to_target(v.score[0], v.score[1], v.target_score, v.dealer == v.me);
         return (wp, 0.0, false, false);
     }
 
@@ -186,13 +197,14 @@ pub fn eval_endgame_world(
                 break;
             }
             // Decide knock vs guaranteed void using belief-consistent threshold (not peeking at opp!)
-            let k_lim = if v.score[0] >= 92 {
+            let k_lim = (if v.score[0] >= v.target_score - 8 {
                 8
             } else if st.opp_taken_mask[(1 - me) as usize].count_ones() >= 2 {
                 4
             } else {
                 6
-            };
+            })
+            .min(st.knock_limit);
             st.apply(Action::Disc {
                 c: best_c,
                 knock: best_dw <= k_lim,
@@ -221,7 +233,7 @@ pub fn eval_endgame_world(
     } else {
         -res.points
     };
-    let wp = eq.outcome_equity(v.score[0], v.score[1], v.dealer, me, &res);
+    let wp = eq.outcome_equity_to_target(v.score[0], v.score[1], v.target_score, v.dealer, me, &res);
     let is_gin = res.kind == ResultKind::Gin && res.winner == me;
     let is_undercut = res.kind == ResultKind::Undercut && res.knocker == me;
     (wp, signed_pts as f64, is_undercut, is_gin)
