@@ -2,217 +2,1072 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Gin Against the House</title>
-<link href="https://fonts.googleapis.com/css2?family=Spectral:ital,wght@0,400;0,500;0,600;1,400;1,500&display=swap" rel="stylesheet">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230d3326'/%3E%3Cpath d='M32 14c-8 10-16 16-16 24a10 10 0 0 0 13 9.5c-.5 3.5-2 6.5-5 8.5h16c-3-2-4.5-5-5-8.5A10 10 0 0 0 48 38c0-8-8-14-16-24z' fill='%23f4faf7'/%3E%3C/svg%3E">
+<link rel="preload" as="image" href="cards/back.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
 :root{
-  /* One felt color, tone on tone. The cards are the only other color on the table. */
-  --felt:#1e5f47; --deep:#103427; --ink:#f1f6f0; --ink2:rgba(241,246,240,.72); --ink3:rgba(241,246,240,.46); --line:rgba(241,246,240,.17);
-  --serif:"Spectral","Iowan Old Style","Palatino Linotype",Georgia,serif;
-  --cw:clamp(52px,min(20.5vw,15.2vh),136px); --ch:calc(var(--cw)*1.4); color-scheme:dark;
+  --felt-hi:#1c5843;
+  --felt-mid:#0f382b;
+  --felt-lo:#051711;
+  --ink:#f3f8f5;
+  --ink2:rgba(238,248,243,.76);
+  --ink3:rgba(232,246,239,.54);
+  --on-white:#0a271e;
+  --glass-body:rgba(7,25,19,.3);
+  --glass-tint-a:rgba(228,245,237,.17);
+  --glass-tint-b:rgba(214,238,227,.105);
+  --glass-raised:rgba(232,247,240,.2);
+  --glass-white:rgba(243,249,246,.94);
+  --hair:rgba(236,248,242,.1);
+  --rim-hi:rgba(246,253,249,.5);
+  --rim-lo:rgba(246,253,249,.2);
+  --blur:blur(30px) saturate(150%) brightness(1.06);
+  --font:"Hanken Grotesk",-apple-system,BlinkMacSystemFont,"SF Pro Display",sans-serif;
+  --cw:clamp(56px,min(18.4vw,12.4vh),128px);
+  --ch:calc(var(--cw)*1.4);
+  --col:min(100%,1040px);
+  --ease-spring:cubic-bezier(.22,1,.36,1);
+  color-scheme:dark;
 }
 *{box-sizing:border-box}
-html,body{height:100%;margin:0}
-body{background:var(--deep);color:var(--ink);font:400 17px/1.35 var(--serif);-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
-button{font:inherit;color:inherit;cursor:pointer}
-:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
-@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+html,body{height:100%;margin:0;padding:0;overflow:hidden}
+body{
+  background:var(--felt-lo);
+  color:var(--ink);
+  font:500 14px/1.38 var(--font);
+  font-variant-numeric:tabular-nums lining-nums;
+  letter-spacing:-.008em;
+  -webkit-font-smoothing:antialiased;
+  -moz-osx-font-smoothing:grayscale;
+  -webkit-tap-highlight-color:transparent;
+  user-select:none;
+  -webkit-user-select:none;
+}
+a,button,select,summary{font:inherit;color:inherit;text-decoration:none}
+button{cursor:pointer;border:0;background:none;padding:0}
+:focus-visible{outline:2px solid rgba(244,250,247,.86);outline-offset:3px}
+::selection{background:rgba(205,238,224,.28);color:#fff}
+.tnum{font-variant-numeric:tabular-nums lining-nums}
+
+::-webkit-scrollbar{width:6px;height:6px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:rgba(230,246,239,.2);border-radius:999px}
+::-webkit-scrollbar-thumb:hover{background:rgba(230,246,239,.32)}
+
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{transition-duration:.12s!important;animation-duration:.15s!important}
+}
+
+/* ================================================================
+   FROSTED GLASS — matte dark jade body, heavy diffusion, one 1px
+   directional hairline rim (top-left catchlight, bottom-right return)
+   ================================================================ */
+.lg{
+  position:relative;
+  isolation:isolate;
+  background:linear-gradient(180deg,var(--glass-tint-a) 0%,var(--glass-tint-b) 100%),var(--glass-body);
+  backdrop-filter:var(--blur);
+  -webkit-backdrop-filter:var(--blur);
+  box-shadow:
+    0 14px 30px -14px rgba(0,0,0,.6),
+    0 1px 2px rgba(0,0,0,.2),
+    inset 0 0 18px rgba(232,246,239,.03);
+  transition:transform .22s var(--ease-spring),background-color .2s ease,box-shadow .2s ease;
+}
+.lg::before,
+dialog::before{
+  content:"";
+  position:absolute;
+  inset:0;
+  border-radius:inherit;
+  padding:1px;
+  pointer-events:none;
+  background:linear-gradient(
+    142deg,
+    var(--rim-hi) 0%,
+    rgba(246,253,249,.14) 26%,
+    rgba(246,253,249,.045) 52%,
+    rgba(246,253,249,.1) 78%,
+    var(--rim-lo) 100%
+  );
+  -webkit-mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);
+  -webkit-mask-composite:xor;
+  mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);
+  mask-composite:exclude;
+}
+.lg-interactive:hover{
+  background:linear-gradient(180deg,rgba(232,247,240,.23) 0%,rgba(220,241,231,.15) 100%),var(--glass-body);
+}
+.lg-interactive:active{transform:scale(.97)}
+
+/* Nested raised pill: progress fill, segmented thumb, selected tab */
+.raised{
+  background:var(--glass-raised);
+  box-shadow:
+    inset 1px 1px 0 rgba(246,253,249,.16),
+    inset -1px -1px 0 rgba(246,253,249,.05),
+    0 2px 8px -2px rgba(0,0,0,.3);
+}
+
+/* ================================================================
+   TABLE SURFACE — deep velvet emerald felt
+   ================================================================ */
+.table{
+  position:relative;
+  height:100dvh;
+  width:100%;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  gap:clamp(14px,3.6vh,38px);
+  padding:max(16px,env(safe-area-inset-top)) max(20px,env(safe-area-inset-right)) max(18px,env(safe-area-inset-bottom)) max(20px,env(safe-area-inset-left));
+  overflow:hidden;
+  background:
+    radial-gradient(76% 56% at 50% 44%,rgba(58,154,118,.32) 0%,rgba(22,78,58,.18) 46%,rgba(4,16,12,.8) 100%),
+    radial-gradient(46% 30% at 50% 4%,rgba(195,240,220,.08) 0%,transparent 72%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.88' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .36 0'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='.44'/%3E%3C/svg%3E"),
+    linear-gradient(180deg,var(--felt-mid) 0%,var(--felt-lo) 100%);
+}
+.arena{
+  width:100%;
+  flex:1 1 auto;
+  min-height:0;
+  max-height:1000px;
+  display:grid;
+  grid-template-columns:100%;
+  grid-auto-rows:auto;
+  align-content:space-between;
+  justify-items:center;
+  row-gap:clamp(8px,1.6vh,18px);
+}
+@media (min-height:1200px){
+  :root{--cw:clamp(94px,min(11.2vw,10.2vh),140px)}
+  .table{justify-content:center;gap:44px}
+  .arena{flex:0 1 1060px;max-height:1060px}
+}
+#fxCanvas{
+  position:absolute;
+  inset:0;
+  width:100%;
+  height:100%;
+  pointer-events:none;
+  z-index:4500;
+}
+
+/* ================================================================
+   TOP BAR — one row down to 580px
+   ================================================================ */
+.bar{
+  width:var(--col);
+  display:grid;
+  grid-template-columns:minmax(max-content,1fr) auto minmax(max-content,1fr);
+  align-items:center;
+  gap:12px;
+  z-index:40;
+  flex-shrink:0;
+}
+.score-wrap{display:flex;align-items:center}
+.score-wrap.right{justify-content:flex-end}
+.score-anchor{position:relative;display:inline-flex}
+.score-cap{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:14px;
+  height:44px;
+  width:clamp(136px,19vw,236px);
+  padding:0 18px;
+  border-radius:999px;
+}
+.score-cap.right{flex-direction:row-reverse}
+.score-cap.pulse{animation:scorePulse .85s var(--ease-spring)}
+@keyframes scorePulse{
+  0%{transform:scale(1)}
+  30%{transform:scale(1.04)}
+  100%{transform:scale(1)}
+}
+.score-cap .lbl{
+  position:relative;
+  z-index:1;
+  display:inline-flex;
+  align-items:center;
+  gap:7px;
+  font-size:13px;
+  font-weight:600;
+  color:var(--ink);
+  white-space:nowrap;
+}
+.score-cap .val{
+  position:relative;
+  z-index:1;
+  font-size:19px;
+  font-weight:700;
+  letter-spacing:-.02em;
+  color:var(--ink);
+  line-height:1;
+}
+.streak-pip{
+  display:inline-flex;
+  align-items:center;
+  height:20px;
+  padding:0 7px;
+  border-radius:999px;
+  font-size:12px;
+  font-weight:700;
+  color:var(--on-white);
+  background:var(--glass-white);
+}
+/* Nested progress pill: a raised frosted fill inside the dark capsule */
+.track{
+  position:absolute;
+  inset:4px;
+  display:flex;
+  border-radius:999px;
+  pointer-events:none;
+}
+.score-cap.right .track{justify-content:flex-end}
+.track i{
+  display:block;
+  height:100%;
+  width:0;
+  min-width:58px;
+  max-width:100%;
+  border-radius:999px;
+  background:var(--glass-raised);
+  box-shadow:
+    inset 1px 1px 0 rgba(246,253,249,.16),
+    inset -1px -1px 0 rgba(246,253,249,.05),
+    0 2px 8px -2px rgba(0,0,0,.3);
+  transition:width .8s var(--ease-spring),min-width .3s var(--ease-spring);
+}
+.score-cap.right .track i{min-width:74px}
+.score-cap:has(.streak-pip:not([hidden])) .track i{min-width:96px}
+.score-cap.right:has(.streak-pip:not([hidden])) .track i{min-width:112px}
+.score-delta{
+  position:absolute;
+  top:calc(100% + 10px);
+  left:4px;
+  height:28px;
+  display:inline-flex;
+  align-items:center;
+  padding:0 12px;
+  border-radius:999px;
+  font-size:13px;
+  font-weight:700;
+  letter-spacing:.01em;
+  color:var(--on-white);
+  background:var(--glass-white);
+  box-shadow:0 10px 24px -8px rgba(0,0,0,.55);
+  pointer-events:none;
+  white-space:nowrap;
+  z-index:60;
+  animation:deltaFloat 1.65s var(--ease-spring) forwards;
+}
+.score-wrap.right .score-delta{left:auto;right:4px}
+@keyframes deltaFloat{
+  0%{opacity:0;transform:translateY(-6px) scale(.9)}
+  16%{opacity:1;transform:translateY(0) scale(1)}
+  76%{opacity:1;transform:translateY(2px) scale(1)}
+  100%{opacity:0;transform:translateY(10px) scale(.97)}
+}
+
+.toolbar{
+  display:inline-flex;
+  align-items:center;
+  gap:2px;
+  height:44px;
+  padding:4px;
+  border-radius:999px;
+}
+.tbtn,.tbadge{
+  position:relative;
+  display:inline-flex;
+  align-items:center;
+  gap:7px;
+  height:36px;
+  padding:0 13px;
+  border-radius:999px;
+  font-size:13px;
+  font-weight:600;
+  color:var(--ink2);
+  white-space:nowrap;
+  transition:background-color .18s ease,color .18s ease,transform .18s var(--ease-spring);
+}
+.tbtn:hover,.tbadge:hover{background:rgba(232,246,239,.1);color:var(--ink)}
+.tbtn:active{transform:scale(.95)}
+.tbtn.icon-only{padding:0;width:36px;justify-content:center}
+.tbtn.warn,.tbadge.warn{color:var(--ink)}
+.tbtn svg{width:16px;height:16px;flex-shrink:0;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.tdiv{width:1px;height:16px;background:var(--hair);margin:0 3px;flex-shrink:0}
+.dot{
+  width:6px;
+  height:6px;
+  border-radius:50%;
+  background:rgba(235,250,243,.32);
+  flex-shrink:0;
+}
+.dot.live{background:rgba(244,252,248,.95)}
+.dot.load{background:rgba(220,245,234,.62)}
+[hidden]{display:none!important}
+
+/* ================================================================
+   TABLE ZONES
+   ================================================================ */
+.zone{pointer-events:none}
+#zHouse{
+  width:var(--col);
+  height:calc(var(--ch)*.6);
+}
+.mid{
+  display:flex;
+  align-items:flex-start;
+  gap:clamp(30px,calc(var(--cw)*.62),84px);
+}
+.spot{
+  display:grid;
+  justify-items:center;
+  gap:10px;
+}
+.spot .zone{
+  width:var(--cw);
+  height:var(--ch);
+  border-radius:calc(var(--cw)*.065);
+  box-shadow:inset 0 0 0 1px rgba(236,248,242,.13);
+  background:rgba(4,18,13,.16);
+  transition:box-shadow .26s ease,background-color .26s ease;
+}
+.spot .zone.live{
+  box-shadow:inset 0 0 0 1px rgba(246,253,249,.5),0 0 0 5px rgba(236,248,242,.06);
+  background:rgba(228,245,237,.07);
+}
+.cap-pill{
+  height:26px;
+  min-width:54px;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  padding:0 12px;
+  border-radius:999px;
+  font-size:12px;
+  font-weight:600;
+  color:var(--ink2);
+  transition:opacity .22s ease,transform .2s var(--ease-spring),background-color .2s ease;
+}
+.cap-pill.empty{opacity:0;pointer-events:none}
+
+/* ================================================================
+   STATUS PILL & OUTCOME BANNER
+   ================================================================ */
+.stage-msg{
+  min-height:40px;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  width:var(--col);
+  z-index:35;
+}
+.status-pill{
+  display:inline-flex;
+  align-items:center;
+  gap:9px;
+  height:38px;
+  padding:0 19px;
+  border-radius:999px;
+  font-size:13.5px;
+  font-weight:600;
+  color:var(--ink);
+  max-width:100%;
+  white-space:nowrap;
+  animation:fadeSlide .26s var(--ease-spring);
+}
+@keyframes fadeSlide{
+  from{opacity:0;transform:translateY(4px) scale(.98)}
+  to{opacity:1;transform:translateY(0) scale(1)}
+}
+
+.outcome{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  justify-content:center;
+  gap:8px 16px;
+  min-height:48px;
+  padding:8px 10px 8px 20px;
+  border-radius:24px;
+  max-width:100%;
+  animation:outcomeIn .36s var(--ease-spring);
+}
+@keyframes outcomeIn{
+  from{opacity:0;transform:translateY(8px) scale(.97)}
+  to{opacity:1;transform:translateY(0) scale(1)}
+}
+.out-head{display:inline-flex;align-items:center;gap:11px}
+.out-title{font-size:13px;font-weight:700;letter-spacing:.07em;color:var(--ink)}
+.out-pts{
+  display:inline-flex;
+  align-items:center;
+  height:30px;
+  padding:0 12px;
+  border-radius:999px;
+  font-size:15px;
+  font-weight:700;
+}
+.out-pts.you{background:var(--glass-white);color:var(--on-white)}
+.out-pts.house,.out-pts.void{background:var(--glass-raised);color:var(--ink);box-shadow:inset 0 0 0 1px rgba(246,253,249,.14)}
+.out-chips{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:6px}
+.ochip{
+  display:inline-flex;
+  align-items:center;
+  height:30px;
+  padding:0 12px;
+  border-radius:999px;
+  font-size:12.5px;
+  font-weight:500;
+  color:var(--ink2);
+  background:rgba(4,18,13,.26);
+  box-shadow:inset 0 0 0 1px var(--hair);
+}
+.ochip.coach-btn{
+  cursor:pointer;
+  color:var(--ink);
+  font-weight:600;
+  background:var(--glass-raised);
+  box-shadow:inset 1px 1px 0 rgba(246,253,249,.16),inset -1px -1px 0 rgba(246,253,249,.05);
+  transition:background-color .18s ease,transform .18s var(--ease-spring);
+}
+.ochip.coach-btn:hover{background:rgba(232,247,240,.24)}
+.ochip.coach-btn:active{transform:scale(.96)}
+
+/* ================================================================
+   PLAYER HAND & MELD RAILS
+   ================================================================ */
+#zHand{
+  position:relative;
+  width:var(--col);
+  height:calc(var(--ch)*1.1);
+}
+#meldRails{
+  position:absolute;
+  inset:0;
+  pointer-events:none;
+  z-index:10;
+}
+.meld-rail{
+  position:absolute;
+  height:3px;
+  border-radius:999px;
+  background:rgba(240,250,245,.32);
+  transition:left .34s var(--ease-spring),width .34s var(--ease-spring),top .34s var(--ease-spring),opacity .24s ease;
+}
+
+/* ================================================================
+   BOTTOM DOCK — three zones
+   ================================================================ */
+.dock{
+  width:var(--col);
+  display:grid;
+  grid-template-columns:minmax(max-content,1fr) auto minmax(max-content,1fr);
+  align-items:center;
+  gap:14px;
+  z-index:40;
+}
+.dock-left{display:flex;align-items:center;justify-content:flex-start;min-height:44px}
+.dock-mid{display:flex;align-items:center;justify-content:center}
+.dock-right{display:flex;align-items:center;justify-content:flex-end;gap:8px;min-height:44px}
+
+.dw-pill{
+  display:inline-flex;
+  align-items:center;
+  gap:9px;
+  height:44px;
+  padding:0 18px;
+  border-radius:999px;
+  font-size:13px;
+  font-weight:600;
+  color:var(--ink2);
+  white-space:nowrap;
+  transition:opacity .22s ease;
+}
+.dw-pill.empty{opacity:0;pointer-events:none}
+.dw-pill strong{color:var(--ink);font-size:17px;font-weight:700;letter-spacing:-.02em}
+.dw-pill.ready{color:var(--ink);padding-right:7px}
+.dw-pill.ready::before{
+  background:linear-gradient(142deg,rgba(250,254,252,.82) 0%,rgba(246,253,249,.3) 30%,rgba(246,253,249,.14) 55%,rgba(246,253,249,.42) 100%);
+}
+.dw-tag{
+  display:inline-flex;
+  align-items:center;
+  height:30px;
+  margin-left:3px;
+  padding:0 11px;
+  border-radius:999px;
+  font-size:12px;
+  font-weight:700;
+  letter-spacing:.06em;
+  color:var(--on-white);
+  background:var(--glass-white);
+}
+
+.seg{
+  position:relative;
+  display:inline-grid;
+  grid-auto-flow:column;
+  grid-auto-columns:1fr;
+  align-items:center;
+  height:44px;
+  padding:4px;
+  border-radius:999px;
+  gap:2px;
+}
+.seg-thumb{
+  position:absolute;
+  top:4px;
+  left:4px;
+  height:calc(100% - 8px);
+  border-radius:999px;
+  pointer-events:none;
+  transition:transform .34s var(--ease-spring),width .34s var(--ease-spring),opacity .22s ease;
+}
+.seg.custom .seg-thumb{opacity:.34}
+.seg-btn{
+  position:relative;
+  z-index:1;
+  height:36px;
+  padding:0 17px;
+  border-radius:999px;
+  font-size:13px;
+  font-weight:600;
+  color:var(--ink3);
+  white-space:nowrap;
+  transition:color .2s ease,transform .18s var(--ease-spring);
+}
+.seg-btn:hover{color:var(--ink)}
+.seg-btn[aria-pressed="true"]{color:var(--ink)}
+.seg.custom .seg-btn[aria-pressed="true"]{color:var(--ink2)}
+.seg-btn:active{transform:scale(.95)}
+
+.btn{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:7px;
+  height:44px;
+  padding:0 22px;
+  border-radius:999px;
+  font-size:14px;
+  font-weight:600;
+  color:var(--ink);
+  white-space:nowrap;
+}
+/* Primary action: luminous frosted white, flat, no gloss */
+.btn.pri,.btn.gin{
+  color:var(--on-white);
+  font-weight:700;
+  background:var(--glass-white);
+  box-shadow:0 14px 30px -14px rgba(0,0,0,.7),0 1px 2px rgba(0,0,0,.2);
+}
+.btn.pri::before,.btn.gin::before{display:none}
+.btn.pri:hover,.btn.gin:hover{background:#fbfdfc}
+
+@media (max-width:760px){
+  .tbtn:not(.icon-only){padding:0;width:36px;justify-content:center}
+  .tbtn > span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  .seg-btn{padding:0 13px}
+  .btn{padding:0 18px}
+}
+
+/* Phones: toolbar on its own row above the scores, dock in two rows */
+@media (max-width:580px){
+  :root{--cw:clamp(52px,min(21vw,11.6vh),128px)}
+  .table{padding:max(12px,env(safe-area-inset-top)) 16px max(14px,env(safe-area-inset-bottom)) 16px;gap:clamp(14px,3vh,30px)}
+  .bar{grid-template-columns:1fr 1fr;row-gap:10px}
+  .toolbar{grid-column:1 / -1;grid-row:1;justify-self:center;max-width:100%}
+  .score-wrap{grid-row:2}
+  .score-cap{width:clamp(128px,40vw,172px)}
+  .dock{grid-template-columns:auto 1fr;row-gap:10px}
+  .dock-left{grid-column:1;grid-row:1}
+  .dock-mid{grid-column:2;grid-row:1;justify-content:flex-end}
+  .dock-right{grid-column:1 / -1;grid-row:2;justify-content:center}
+  .dock{column-gap:10px}
+  .dw-pill{padding:0 14px}
+  .seg-btn{padding:0 11px}
+}
+@media (max-width:440px){
+  .dw-pill.ready > span:first-child{display:none}
+  .dw-pill.ready{padding-left:16px}
+}
+@media (max-height:480px){
+  :root{--cw:clamp(42px,min(18.4vw,11.2vh),128px)}
+  .table{gap:6px;padding-top:8px;padding-bottom:8px}
+  .arena{row-gap:4px}
+  .score-cap,.toolbar,.seg,.dw-pill,.btn{height:38px}
+  .tbtn,.tbadge,.seg-btn{height:30px}
+  .dock-left,.dock-right{min-height:38px}
+  .stage-msg{min-height:34px}
+  .status-pill{height:32px}
+  .spot{gap:4px}
+  .cap-pill{height:22px}
+}
+
+/* ================================================================
+   PLAYING CARDS — the only color on the table
+   ================================================================ */
+#cards{position:absolute;inset:0;pointer-events:none;z-index:20}
+.card{
+  position:absolute;
+  left:0;
+  top:0;
+  width:var(--cw);
+  height:var(--ch);
+  pointer-events:auto;
+  transition:transform .44s var(--ease-spring);
+  will-change:transform;
+}
+.card.live{cursor:pointer}
+.card.grab{touch-action:none;cursor:grab}
+.card.drag{transition:none!important;cursor:grabbing}
+.inner{
+  position:absolute;
+  inset:0;
+  transform:perspective(900px) rotateY(180deg);
+  transform-style:preserve-3d;
+  transition:transform .42s cubic-bezier(.3,.7,.3,1);
+}
+.card.up .inner{transform:perspective(900px) rotateY(0deg)}
+.face,.rear{
+  position:absolute;
+  inset:0;
+  display:block;
+  width:100%;
+  height:100%;
+  border-radius:calc(var(--cw)*.062);
+  backface-visibility:hidden;
+  -webkit-backface-visibility:hidden;
+  background-color:#fff;
+  box-shadow:0 1px 2px rgba(0,0,0,.44),0 6px 16px rgba(0,0,0,.28);
+  transition:box-shadow .24s ease;
+}
+.rear{
+  background:#fff url(cards/back.svg) center/100% 100% no-repeat;
+  transform:rotateY(180deg);
+}
+.card.flat .face,.card.flat .rear{box-shadow:none}
+.card.sel .face{
+  box-shadow:0 3px 6px rgba(0,0,0,.42),0 20px 32px rgba(0,0,0,.42),0 0 0 1.5px rgba(255,255,255,.9);
+}
+.card.drag .face{
+  box-shadow:0 8px 16px rgba(0,0,0,.46),0 24px 40px rgba(0,0,0,.48);
+}
+@media (hover:hover){
+  .card.live:hover .face,.card.live:hover .rear{
+    box-shadow:0 3px 6px rgba(0,0,0,.42),0 14px 24px rgba(0,0,0,.38);
+  }
+}
+.card.fresh::after{
+  content:"";
+  position:absolute;
+  left:50%;
+  top:calc(var(--ch)*-.088);
+  width:6px;
+  height:6px;
+  margin-left:-3px;
+  border-radius:50%;
+  background:#f3f8f5;
+  box-shadow:0 2px 6px rgba(0,0,0,.4);
+}
+.card:focus-visible{outline:0}
+.card:focus-visible .face{outline:3px solid rgba(255,255,255,.92);outline-offset:2px}
+.snap .card,.snap .inner{transition:none!important}
+
+/* ================================================================
+   DIALOGS — the same matte glass, deeper body
+   ================================================================ */
+dialog{
+  position:fixed;
+  width:min(calc(100vw - 32px),480px);
+  max-height:min(88dvh,760px);
+  padding:0;
+  border:0;
+  border-radius:28px;
+  color:var(--ink);
+  font-size:14px;
+  line-height:1.5;
+  background:linear-gradient(180deg,rgba(228,245,237,.09) 0%,rgba(214,238,227,.04) 100%),rgba(7,26,20,.8);
+  backdrop-filter:blur(40px) saturate(150%);
+  -webkit-backdrop-filter:blur(40px) saturate(150%);
+  box-shadow:0 40px 90px -20px rgba(0,0,0,.75),0 2px 6px rgba(0,0,0,.25);
+  overflow:hidden;
+}
+dialog::backdrop{
+  background:rgba(3,12,9,.5);
+  backdrop-filter:blur(10px);
+  -webkit-backdrop-filter:blur(10px);
+}
+dialog[open]{display:flex;flex-direction:column;animation:dialogIn .26s var(--ease-spring)}
+@keyframes dialogIn{
+  from{opacity:0;transform:translateY(8px) scale(.97)}
+  to{opacity:1;transform:translateY(0) scale(1)}
+}
+.dlg-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  padding:20px 20px 16px 26px;
+}
+.dlg-head h2{margin:0;font-size:19px;font-weight:700;letter-spacing:-.02em}
+.dlg-close{
+  width:36px;
+  height:36px;
+  border-radius:999px;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  color:var(--ink2);
+  background:rgba(232,246,239,.09);
+  transition:background-color .18s ease,color .18s ease,transform .18s var(--ease-spring);
+}
+.dlg-close:hover{background:rgba(232,246,239,.17);color:var(--ink)}
+.dlg-close:active{transform:scale(.93)}
+.dlg-close svg{width:14px;height:14px;stroke:currentColor;stroke-width:2;stroke-linecap:round}
+.dlg-body{padding:2px 26px 20px;overflow-y:auto;flex:1;min-height:0}
+.dlg-foot{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  padding:16px 20px 20px 26px;
+  box-shadow:inset 0 1px 0 var(--hair);
+}
+dialog .btn{height:42px}
+
+.panel{
+  border-radius:20px;
+  background:rgba(4,18,13,.3);
+  box-shadow:inset 0 0 0 1px var(--hair);
+}
+.rule-grid{display:grid;margin-bottom:14px;padding:4px 16px}
+.rule-row{
+  display:grid;
+  grid-template-columns:84px 1fr;
+  gap:12px;
+  align-items:baseline;
+  padding:11px 0;
+}
+.rule-row + .rule-row{box-shadow:inset 0 1px 0 var(--hair)}
+.rule-row b{font-size:13px;font-weight:700;color:var(--ink)}
+.rule-row span{font-size:13.5px;color:var(--ink2)}
+.settings-box{display:grid;padding:4px 16px}
+.set-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0}
+.set-row + .set-row{box-shadow:inset 0 1px 0 var(--hair)}
+.set-row label{font-size:13.5px;font-weight:600;color:var(--ink)}
+.set-row select{
+  appearance:none;
+  -webkit-appearance:none;
+  height:34px;
+  padding:0 32px 0 14px;
+  border:0;
+  border-radius:999px;
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' fill='none' stroke='%23f3f8f5' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 11px center,
+    var(--glass-raised);
+  box-shadow:inset 1px 1px 0 rgba(246,253,249,.16),inset -1px -1px 0 rgba(246,253,249,.05);
+  color:var(--ink);
+  font-size:13px;
+  font-weight:600;
+  cursor:pointer;
+}
+.set-row select option{background:#0b261d;color:#f3f8f5}
+.telemetry{padding:10px 0 12px;font-size:12px;color:var(--ink3);line-height:1.45;box-shadow:inset 0 1px 0 var(--hair)}
+.credit{margin:14px 2px 0;font-size:12px;color:var(--ink3)}
+
+/* Post-Mortem coach */
+dialog.coach{width:min(calc(100vw - 32px),720px);max-width:720px}
+.coach-tabs,.coach-filter{
+  display:inline-flex;
+  gap:2px;
+  padding:3px;
+  border-radius:999px;
+  background:rgba(4,18,13,.34);
+  box-shadow:inset 0 0 0 1px var(--hair);
+}
+.ctab{
+  height:32px;
+  padding:0 14px;
+  border-radius:999px;
+  font-size:13px;
+  font-weight:600;
+  color:var(--ink3);
+  white-space:nowrap;
+  transition:background-color .18s ease,color .18s ease;
+}
+.ctab:hover{color:var(--ink)}
+.ctab.on{
+  color:var(--ink);
+  background:var(--glass-raised);
+  box-shadow:inset 1px 1px 0 rgba(246,253,249,.16),inset -1px -1px 0 rgba(246,253,249,.05);
+}
+.coach-summary{
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(128px,1fr));
+  gap:8px;
+  margin-bottom:12px;
+}
+.cstat{
+  padding:13px 15px;
+  border-radius:18px;
+  background:rgba(4,18,13,.3);
+  box-shadow:inset 0 0 0 1px var(--hair);
+}
+.cstat small{display:block;font-size:12px;font-weight:600;color:var(--ink3)}
+.cstat strong{display:block;margin-top:2px;font-size:21px;font-weight:700;letter-spacing:-.02em;color:var(--ink)}
+.cstat strong.txt{font-size:14px;line-height:1.25;margin-top:6px;letter-spacing:-.005em}
+.cstat .sub{font-size:12px;color:var(--ink2)}
+.coach-headline{
+  padding:12px 15px;
+  border-radius:18px;
+  background:var(--glass-raised);
+  box-shadow:inset 1px 1px 0 rgba(246,253,249,.14),inset -1px -1px 0 rgba(246,253,249,.05);
+  font-size:13.5px;
+  font-weight:500;
+  margin-bottom:14px;
+}
+.coach-bar{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap}
+.mcard{
+  border-radius:20px;
+  padding:15px 16px;
+  margin-bottom:8px;
+  background:rgba(4,18,13,.3);
+  box-shadow:inset 0 0 0 1px var(--hair);
+}
+.mcard.blunder{box-shadow:inset 0 0 0 1px rgba(246,253,249,.38)}
+.mcard.mistake{box-shadow:inset 0 0 0 1px rgba(246,253,249,.22)}
+.mhead{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.mmeta{font-size:12px;color:var(--ink3)}
+.sev{
+  display:inline-flex;
+  align-items:center;
+  height:22px;
+  padding:0 9px;
+  border-radius:999px;
+  font-size:12px;
+  font-weight:700;
+  letter-spacing:.05em;
+  text-transform:uppercase;
+  margin-right:8px;
+  vertical-align:middle;
+  background:var(--glass-raised);
+  color:var(--ink);
+}
+.sev.blunder{background:var(--glass-white);color:var(--on-white)}
+.sev.mistake{background:rgba(236,248,242,.3)}
+.sev.good,.sev.best{background:rgba(232,246,239,.08);color:var(--ink2)}
+.mloss{font-size:12.5px;font-weight:700;color:var(--ink)}
+.mcard.best .mloss,.mcard.good .mloss{color:var(--ink2)}
+.mtitle{font-size:15px;font-weight:700;color:var(--ink);margin:0 0 10px}
+.mcompare{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}
+@media (max-width:520px){.mcompare{grid-template-columns:1fr}}
+.mpick{
+  padding:10px 12px;
+  border-radius:14px;
+  background:rgba(4,18,13,.34);
+  font-size:13px;
+}
+.mpick.bestpick{background:var(--glass-raised);box-shadow:inset 1px 1px 0 rgba(246,253,249,.14),inset -1px -1px 0 rgba(246,253,249,.05)}
+.mpick small{display:block;font-size:12px;font-weight:600;color:var(--ink3)}
+.mpick b{display:block;font-weight:700;color:var(--ink);margin-top:2px}
+.mpick span{font-size:12px;color:var(--ink2)}
+.mexp{margin:0 0 10px;font-size:13.5px;color:var(--ink2);line-height:1.48}
+.mhand{display:flex;flex-wrap:wrap;gap:5px;align-items:center;font-size:12px;color:var(--ink3)}
+.mhand .gap{margin-left:6px}
+.cpill{
+  display:inline-flex;
+  align-items:center;
+  padding:2px 7px;
+  border-radius:6px;
+  background:rgba(246,251,248,.96);
+  color:#11231b;
+  font-weight:700;
+  font-size:12px;
+  line-height:1.25;
+}
+.cpill.red{color:#b31d2b}
+.cpill.top{box-shadow:0 0 0 1.5px rgba(248,255,251,.85)}
+.malts{
+  margin-top:10px;
+  padding-top:10px;
+  box-shadow:inset 0 1px 0 var(--hair);
+  font-size:12px;
+  color:var(--ink3);
+  display:flex;
+  flex-wrap:wrap;
+  gap:10px;
+}
+.leak-row{
+  display:grid;
+  grid-template-columns:1fr auto;
+  gap:8px;
+  align-items:center;
+  padding:12px 15px;
+  border-radius:16px;
+  margin-bottom:6px;
+  background:rgba(4,18,13,.3);
+  box-shadow:inset 0 0 0 1px var(--hair);
+}
+.leak-bar{grid-column:1/-1;height:6px;border-radius:99px;background:rgba(4,18,13,.5);overflow:hidden}
+.leak-bar i{display:block;height:100%;border-radius:99px;background:rgba(240,250,245,.7)}
+.sec-h{margin:14px 2px 8px;font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--ink3)}
 </style>
 </head>
 <body>
-
-<style>
-.table{position:relative;min-height:100%;display:grid;grid-template-rows:auto auto 1fr auto auto auto;justify-items:center;padding:16px 16px 22px;overflow:hidden;
-  background:
-    radial-gradient(120% 85% at 50% 42%,rgba(255,255,255,.09),rgba(255,255,255,0) 46%,rgba(0,0,0,.4) 100%),
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .5 0'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='.5'/%3E%3C/svg%3E"),
-    var(--felt)}
-.table::before{content:"";position:absolute;inset:7px;border:1px solid var(--line);border-radius:24px;pointer-events:none}
-.bar{width:min(100%,1040px);display:flex;justify-content:space-between;align-items:flex-start;padding:2px 8px 0}
-.score{display:grid;grid-template-columns:auto auto;justify-content:start;column-gap:8px;align-items:baseline;font-size:16px;color:var(--ink2)}
-.score b{font-weight:600;font-size:23px;color:var(--ink);font-feature-settings:"lnum","tnum"}
-.score .track{grid-column:1/-1;display:block;width:clamp(84px,24vw,190px);height:2px;margin-top:5px;background:var(--line)}
-.score .track i{display:block;height:100%;width:0;background:var(--ink);transition:width .7s}
-.score.right{justify-content:end}
-.score.right .track i{margin-left:auto}
-.link{background:none;border:0;padding:5px 8px;font-size:15px;color:var(--ink2);text-decoration:underline;text-decoration-color:var(--ink3);text-underline-offset:4px}
-.zone{pointer-events:none}
-#zHouse{width:min(100%,1040px);height:calc(var(--ch)*.62);margin-top:12px}
-.mid{display:flex;gap:calc(var(--cw)*.6);align-self:center;padding:10px 0 2px}
-.spot{display:grid;justify-items:center;gap:9px}
-.spot .zone{width:var(--cw);height:var(--ch);border-radius:calc(var(--cw)*.05);outline:1px solid var(--line);outline-offset:5px;transition:outline-color .3s}
-.spot .zone.live{outline-color:rgba(241,246,240,.7)}
-.cap{min-height:26px;padding:2px 6px;background:none;border:0;font-size:14px;color:var(--ink3);font-feature-settings:"lnum"}
-button.cap{text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:4px}
-#say{margin:8px 0 4px;min-height:2.75em;max-width:min(94%,46ch);text-align:center;font-style:italic;text-wrap:balance}
-#say b{display:block;font-weight:500;font-size:clamp(23px,5.6vw,31px);line-height:1.15;margin-bottom:5px}
-#say span{color:var(--ink2)}
-#zHand{width:min(100%,1040px);height:calc(var(--ch)*1.2)}
-.foot{width:min(100%,560px);display:grid;grid-template-columns:1fr;gap:4px;margin-top:14px;padding:0 4px}
-.dwrow{display:flex;justify-content:space-between;align-items:baseline;gap:12px;min-height:28px}
-.dwrow .link{padding:2px 0}
-#dw{font-size:16px;color:var(--ink2);font-feature-settings:"lnum"}
-#acts{display:flex;gap:10px;justify-content:flex-end;min-height:48px}
-@media (min-width:600px){.foot{grid-template-columns:1fr auto;align-items:center}}
-.btn{min-height:46px;padding:9px 18px;border-radius:999px;border:1px solid rgba(241,246,240,.5);background:transparent;font-weight:500;font-size:16px;color:var(--ink);white-space:nowrap}
-.btn.pri{background:var(--ink);border-color:var(--ink);color:var(--deep)}
-#cards{position:absolute;inset:0;pointer-events:none}
-.card{position:absolute;left:0;top:0;width:var(--cw);height:var(--ch);pointer-events:auto;transition:transform .46s cubic-bezier(.2,.85,.25,1)}
-.card.live{cursor:pointer}
-.card.grab{touch-action:none;cursor:grab}
-.card.drag{transition:none;cursor:grabbing}
-.inner{position:absolute;inset:0;transform:perspective(900px) rotateY(180deg);transform-style:preserve-3d;transition:transform .42s cubic-bezier(.3,.7,.3,1)}
-.card.up .inner{transform:perspective(900px) rotateY(0deg)}
-.face,.rear{position:absolute;inset:0;display:block;width:100%;height:100%;border-radius:calc(var(--cw)*.05);backface-visibility:hidden;-webkit-backface-visibility:hidden;background-color:#fff;box-shadow:0 1px 1.5px rgba(0,0,0,.42),0 3px 9px rgba(0,0,0,.22);transition:box-shadow .3s}
-.rear{background:#fff url(cards/back.svg) center/100% 100% no-repeat;transform:rotateY(180deg)}
-.card.flat .face,.card.flat .rear{box-shadow:none}
-.card.sel .face{box-shadow:0 2px 3px rgba(0,0,0,.4),0 16px 24px rgba(0,0,0,.36)}
-@media (hover:hover){.card.live:hover .face,.card.live:hover .rear{box-shadow:0 2px 3px rgba(0,0,0,.42),0 10px 18px rgba(0,0,0,.34)}}
-.card.fresh::after{content:"";position:absolute;left:50%;top:calc(var(--ch)*-.085);width:6px;height:6px;margin-left:-3px;border-radius:50%;background:var(--ink)}
-.card:focus-visible{outline:0}
-.card:focus-visible .face{outline:3px solid var(--ink);outline-offset:2px}
-.snap .card,.snap .inner{transition:none}
-</style>
 <main class="table" id="table">
+  <canvas id="fxCanvas" aria-hidden="true"></canvas>
+
   <header class="bar">
-    <div class="score"><span>You</span><b id="sYou">0</b><i class="track"><i id="tYou"></i></i></div>
-    <div class="bar-mid">
-      <button class="link" id="openRules" type="button">Rules</button>
-      <button class="link engine-pill" id="openCoachTop" type="button" hidden>Mistakes</button>
-      <span class="engine-badge" id="rulesBadge" hidden></span>
-      <span class="engine-badge" id="engineBadge" title="Local Rust Apex Engine">Apex</span>
+    <div class="score-wrap" id="wrapYou">
+      <div class="score-anchor" id="anchorYou">
+        <div class="score-cap lg" id="capYou">
+          <span class="lbl">You <span class="streak-pip tnum" id="stYou" hidden></span></span>
+          <b class="val tnum" id="sYou">0</b>
+          <span class="track"><i id="tYou"></i></span>
+        </div>
+      </div>
     </div>
-    <div class="score right"><span>House</span><b id="sHouse">0</b><i class="track"><i id="tHouse"></i></i></div>
+
+    <nav class="toolbar lg" aria-label="Table controls">
+      <button class="tbtn" id="openRules" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><circle cx="9" cy="7" r="2.2"/><line x1="4" y1="17" x2="20" y2="17"/><circle cx="15" cy="17" r="2.2"/></svg>
+        <span>Rules</span>
+      </button>
+      <button class="tbtn warn" id="openCoachTop" type="button" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.9 5.3L19 10l-5.1 1.7L12 17l-1.9-5.3L5 10l5.1-1.7z"/></svg>
+        <span id="coachTopLabel">Mistakes</span>
+      </button>
+      <span class="tbadge warn tnum" id="rulesBadge" hidden></span>
+      <span class="tdiv" aria-hidden="true"></span>
+      <button class="tbadge" id="engineBadge" type="button" title="Engine settings">
+        <span class="dot" id="engineDot" aria-hidden="true"></span>
+        <span id="engineText" class="tnum">Apex</span>
+      </button>
+      <button class="tbtn icon-only" id="soundToggle" type="button" aria-label="Mute sound" title="Sound">
+        <svg id="soundIconOn" viewBox="0 0 24 24" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.8 5.2a9.5 9.5 0 0 1 0 13.6"/></svg>
+        <svg id="soundIconOff" viewBox="0 0 24 24" aria-hidden="true" hidden><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>
+      </button>
+    </nav>
+
+    <div class="score-wrap right" id="wrapHouse">
+      <div class="score-anchor" id="anchorHouse">
+        <div class="score-cap right lg" id="capHouse">
+          <span class="lbl"><span class="streak-pip tnum" id="stHouse" hidden></span> House</span>
+          <b class="val tnum" id="sHouse">0</b>
+          <span class="track"><i id="tHouse"></i></span>
+        </div>
+      </div>
+    </div>
   </header>
-  <div class="zone" id="zHouse"></div>
-  <div class="mid">
-    <div class="spot"><div class="zone" id="zStock"></div><span class="cap" id="capStock"></span></div>
-    <div class="spot"><div class="zone" id="zDiscard"></div><button class="cap" id="capPile" type="button"></button></div>
-  </div>
-  <p id="say" aria-live="polite"></p>
-  <div class="zone" id="zHand"></div>
-  <div class="foot"><div class="dwrow"><span id="dw"></span><button class="link" id="sortMode" type="button"></button></div><div id="acts"></div></div>
+
+  <section class="arena" aria-label="Card table">
+    <div class="zone" id="zHouse"></div>
+
+    <div class="mid">
+      <div class="spot">
+        <div class="zone" id="zStock"></div>
+        <span class="cap-pill lg tnum empty" id="capStock"></span>
+      </div>
+      <div class="spot">
+        <div class="zone" id="zDiscard"></div>
+        <button class="cap-pill lg lg-interactive tnum empty" id="capPile" type="button"></button>
+      </div>
+    </div>
+
+    <div class="stage-msg" id="say" aria-live="polite"></div>
+
+    <div class="zone" id="zHand"></div>
+
+    <footer class="dock">
+      <div class="dock-left">
+        <div class="dw-pill lg tnum empty" id="dw"></div>
+      </div>
+      <div class="dock-mid">
+        <div class="seg lg" id="sortSeg" role="group" aria-label="Sort hand">
+          <span class="seg-thumb raised" id="segThumb" aria-hidden="true"></span>
+          <button class="seg-btn" type="button" data-sort="melds" aria-pressed="true">Melds</button>
+          <button class="seg-btn" type="button" data-sort="rank" aria-pressed="false">Rank</button>
+          <button class="seg-btn" type="button" data-sort="suit" aria-pressed="false">Suit</button>
+        </div>
+      </div>
+      <div class="dock-right" id="acts"></div>
+    </footer>
+  </section>
+
+  <div id="meldRails" aria-hidden="true"></div>
   <div id="cards"></div>
 </main>
 
-<style>
-.bar-mid{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:center}
-.engine-badge{font-size:12px;letter-spacing:.04em;text-transform:uppercase;padding:3px 9px;border-radius:999px;border:1px solid var(--line);color:var(--ink2);font-feature-settings:"lnum","tnum"}
-.engine-badge.live{border-color:rgba(140,224,168,.45);color:#c9f5d7;background:rgba(140,224,168,.08)}
-.engine-badge.warn{border-color:rgba(245,213,139,.48);color:#fae2a8;background:rgba(245,213,139,.08)}
-.engine-pill{color:#f5d58b;text-decoration-color:rgba(245,213,139,.45)}
-#say .coach-note{display:block;margin-top:6px;font-style:normal;font-size:14px;color:var(--ink2)}
-.btn.warn{border-color:rgba(245,213,139,.65);color:#fae2a8}
-.btn.good{border-color:rgba(140,224,168,.55);color:#c9f5d7}
-dialog{max-width:min(94vw,540px);padding:22px 22px 18px;border:1px solid var(--line);border-radius:18px;background:var(--deep);color:var(--ink);font-size:16px;line-height:1.5;box-shadow:0 24px 60px rgba(0,0,0,.55)}
-dialog::backdrop{background:rgba(6,20,15,.68);backdrop-filter:blur(2px)}
-dialog h2{margin:0 0 10px;font-weight:500;font-size:24px}
-dialog p{margin:0 0 12px;color:var(--ink2)}
-dialog .row{display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;margin-top:18px}
-.engine-box{margin:14px 0 4px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:rgba(255,255,255,.03)}
-.engine-box label{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:15px;color:var(--ink)}
-.engine-box label+label{margin-top:8px;padding-top:8px;border-top:1px solid rgba(241,246,240,.1)}
-.engine-box select{background:var(--deep);color:var(--ink);border:1px solid rgba(241,246,240,.35);border-radius:8px;padding:5px 10px;font:inherit;font-size:14px}
-.engine-telemetry{margin-top:8px;font-size:13px;color:var(--ink3);font-feature-settings:"lnum","tnum"}
-
-/* Post-Hand Mistake Coach Dialog */
-dialog.coach{width:min(95vw,760px);max-width:760px;max-height:min(88vh,820px);padding:0;overflow:hidden;display:none;flex-direction:column}
-dialog.coach[open]{display:flex}
-.coach-head{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:18px 22px 14px;border-bottom:1px solid var(--line)}
-.coach-head h2{margin:0;font-size:23px}
-.coach-tabs{display:flex;gap:8px;align-items:center}
-.ctab{background:none;border:1px solid transparent;border-radius:999px;padding:5px 13px;font-size:14px;color:var(--ink2)}
-.ctab.on{border-color:rgba(241,246,240,.4);background:rgba(241,246,240,.08);color:var(--ink)}
-.coach-body{padding:16px 22px 20px;overflow-y:auto;flex:1;min-height:0}
-.coach-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:14px}
-.cstat{padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:rgba(255,255,255,.03)}
-.cstat small{display:block;font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--ink3)}
-.cstat strong{display:block;margin-top:2px;font-size:22px;font-weight:600;color:var(--ink);font-feature-settings:"lnum","tnum"}
-.cstat .sub{font-size:13px;color:var(--ink2)}
-.coach-headline{padding:11px 14px;border-radius:12px;border:1px solid var(--line);background:rgba(241,246,240,.04);color:var(--ink);font-size:15px;margin-bottom:14px}
-.coach-bar{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap}
-.coach-filter{display:flex;gap:6px}
-.mcard{border:1px solid var(--line);border-radius:14px;padding:14px 15px;margin-bottom:11px;background:rgba(255,255,255,.025)}
-.mcard.blunder{border-color:rgba(244,114,114,.55);background:rgba(244,114,114,.06)}
-.mcard.mistake{border-color:rgba(246,166,104,.5);background:rgba(246,166,104,.055)}
-.mcard.inaccuracy{border-color:rgba(243,210,118,.42);background:rgba(243,210,118,.045)}
-.mcard.best,.mcard.good{border-color:rgba(140,224,168,.25)}
-.mhead{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px}
-.mmeta{font-size:13px;color:var(--ink3);font-feature-settings:"lnum"}
-.sev{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;margin-right:6px}
-.sev.blunder{background:rgba(244,114,114,.22);color:#ffb3b3;border:1px solid rgba(244,114,114,.5)}
-.sev.mistake{background:rgba(246,166,104,.22);color:#ffd0a6;border:1px solid rgba(246,166,104,.45)}
-.sev.inaccuracy{background:rgba(243,210,118,.2);color:#fae5a5;border:1px solid rgba(243,210,118,.42)}
-.sev.good,.sev.best{background:rgba(140,224,168,.16);color:#c9f5d7;border:1px solid rgba(140,224,168,.38)}
-.mloss{font-size:13px;font-weight:600;color:#ffb9a6;font-feature-settings:"lnum","tnum"}
-.mcard.best .mloss,.mcard.good .mloss{color:#a8e8be}
-.mtitle{font-size:17px;font-weight:600;color:var(--ink);margin:0 0 8px}
-.mcompare{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:9px}
-@media (max-width:520px){.mcompare{grid-template-columns:1fr}}
-.mpick{padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:rgba(0,0,0,.16);font-size:14px}
-.mpick.bestpick{border-color:rgba(140,224,168,.38);background:rgba(140,224,168,.07)}
-.mpick small{display:block;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--ink3)}
-.mpick b{display:block;font-weight:600;color:var(--ink);margin-top:1px}
-.mpick span{font-size:12px;color:var(--ink2);font-feature-settings:"lnum","tnum"}
-.mexp{margin:0 0 9px;font-size:14.5px;color:var(--ink2);line-height:1.48}
-.mhand{display:flex;flex-wrap:wrap;gap:4px;align-items:center;font-size:12px;color:var(--ink3)}
-.cpill{display:inline-flex;align-items:center;padding:2px 6px;border-radius:5px;background:rgba(241,246,240,.92);color:#14231c;font-weight:600;font-size:12px;line-height:1.2;font-feature-settings:"lnum"}
-.cpill.red{color:#a81c28}
-.cpill.top{background:rgba(243,210,118,.95);color:#1b1a10}
-.malts{margin-top:8px;padding-top:7px;border-top:1px dashed var(--line);font-size:12.5px;color:var(--ink3);display:flex;flex-wrap:wrap;gap:10px}
-.leak-row{display:grid;grid-template-columns:1fr auto;gap:8px;align-items:center;padding:10px 12px;border:1px solid var(--line);border-radius:10px;margin-bottom:8px;background:rgba(255,255,255,.025)}
-.leak-bar{grid-column:1/-1;height:5px;border-radius:99px;background:var(--line);overflow:hidden}
-.leak-bar i{display:block;height:100%;background:linear-gradient(90deg,#f3c969,#f26b6b)}
-.coach-foot{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 22px 16px;border-top:1px solid var(--line)}
-</style>
 <dialog id="rules">
-  <h2>Rules at this table</h2>
-  <p>In Standard Gin you can knock with 10 or less in deadwood; in Oklahoma Gin the opening upcard sets the knock limit for the hand (2–9 face value, 10/J/Q/K = 10, Ace = Gin only). Gin scores 25 plus the other hand's deadwood. An undercut scores 25 plus the difference. Aces are low, the winner of a hand deals the next, and the first to the match target (100 or 250) takes the match.</p>
-  <p>Tap the stock or the top discard to draw. Tap a card to lift it, then tap it again to throw it. The count under the discards opens the pile so you can read what has gone.</p>
-  <p>You arrange your own hand: drag a card to move it. Only cards you have put side by side count as a meld, and a knock scores the melds as you laid them out. Choose Sort for me to hand that job back.</p>
-  <p>The House never sees your cards. Powered by a multi-threaded Rust Apex engine, it builds a calibrated Bayesian belief over your hand from every pickup, discard, and pass, evaluates joint 2-ply plans and exact knock showdowns across tens of thousands of worlds, and audits your mistakes after every hand.</p>
-  <div class="engine-box">
-    <label for="rulesVariant">
-      <span>Rules Variant</span>
-      <select id="rulesVariant">
-        <option value="standard">Standard Gin (Knock ≤ 10)</option>
-        <option value="oklahoma">Oklahoma (Upcard Sets Knock)</option>
-      </select>
-    </label>
-    <label for="matchTarget">
-      <span>Match Target</span>
-      <select id="matchTarget">
-        <option value="100">100 Points (Standard)</option>
-        <option value="250">250 Points (Long Match)</option>
-      </select>
-    </label>
-    <label for="engineMode">
-      <span>House Engine</span>
-      <select id="engineMode">
-        <option value="apex">Apex Tier-3 (Neural ReBeL + CFR+)</option>
-        <option value="original">Original House (Legacy makeBot)</option>
-      </select>
-    </label>
-    <div class="engine-telemetry" id="rulesHint" hidden></div>
-    <div class="engine-telemetry" id="engineTelemetry">Initializing Tier 3 engine…</div>
+  <div class="dlg-head">
+    <h2>Rules</h2>
+    <button class="dlg-close" id="closeRulesX" type="button" aria-label="Close">
+      <svg viewBox="0 0 24 24"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
+    </button>
   </div>
-  <p style="margin-top:12px">Card faces by Adrian Kennard, released to the public domain.</p>
-  <div class="row"><button class="btn" type="button" id="reset">Start a new match</button><button class="btn pri" type="button" id="closeRules">Back to the table</button></div>
+  <div class="dlg-body">
+    <div class="rule-grid panel">
+      <div class="rule-row"><b>Knock</b><span>Deadwood 10 or less. Oklahoma: the upcard sets the limit, Ace means Gin only.</span></div>
+      <div class="rule-row"><b>Gin</b><span>Zero deadwood. +25 and the House's deadwood.</span></div>
+      <div class="rule-row"><b>Undercut</b><span>Match or beat the knocker. +25 and the difference.</span></div>
+      <div class="rule-row"><b>Play</b><span>Tap a pile to draw. Tap a card twice to throw. Drag to arrange; best melds always score.</span></div>
+    </div>
+    <div class="settings-box panel">
+      <div class="set-row">
+        <label for="rulesVariant">Variant</label>
+        <select id="rulesVariant">
+          <option value="standard">Standard</option>
+          <option value="oklahoma">Oklahoma</option>
+        </select>
+      </div>
+      <div class="set-row">
+        <label for="matchTarget">Play to</label>
+        <select id="matchTarget">
+          <option value="100">100</option>
+          <option value="250">250</option>
+        </select>
+      </div>
+      <div class="set-row">
+        <label for="engineMode">House</label>
+        <select id="engineMode">
+          <option value="apex">Apex neural</option>
+          <option value="original">Original</option>
+        </select>
+      </div>
+      <div class="telemetry tnum" id="rulesHint" hidden></div>
+      <div class="telemetry tnum" id="engineTelemetry">Initializing engine…</div>
+    </div>
+    <p class="credit">The House never sees your hand. Card faces by Adrian Kennard.</p>
+  </div>
+  <div class="dlg-foot">
+    <button class="btn lg lg-interactive" type="button" id="reset">New Match</button>
+    <button class="btn lg lg-interactive pri" type="button" id="closeRules">Done</button>
+  </div>
 </dialog>
 
 <dialog id="coachDialog" class="coach">
-  <div class="coach-head">
-    <h2>House Post-Mortem</h2>
+  <div class="dlg-head">
+    <h2>Post-Mortem</h2>
     <div class="coach-tabs">
       <button class="ctab on" type="button" data-ctab="hand">This Hand</button>
       <button class="ctab" type="button" data-ctab="match">Match Leaks</button>
     </div>
   </div>
-  <div class="coach-body" id="coachBody"></div>
-  <div class="coach-foot">
-    <span class="mmeta" id="coachFootMeta"></span>
-    <button class="btn pri" type="button" id="closeCoach">Back to the table</button>
+  <div class="dlg-body" id="coachBody"></div>
+  <div class="dlg-foot">
+    <span class="mmeta tnum" id="coachFootMeta"></span>
+    <button class="btn lg lg-interactive pri" type="button" id="closeCoach">Done</button>
   </div>
 </dialog>
 
@@ -885,7 +1740,7 @@ dialog.coach[open]{display:flex}
 <script>
 (function () {
   'use strict';
-  const KEY = 'gin-house-v2', YOU = 0, HOUSE = 1;
+  const KEY = 'gin-house-v2', SND_KEY = 'gin-house-sound', YOU = 0, HOUSE = 1;
   const RANK = ['ace', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'jack', 'queen', 'king'];
   const SUIT = ['spades', 'hearts', 'diamonds', 'clubs'];
   const FILE = 'SHDC', RK = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
@@ -893,22 +1748,203 @@ dialog.coach[open]{display:flex}
   const nm = Gin.cardName;
   const words = c => RANK[c % 13] + ' of ' + SUIT[(c / 13) | 0];
   const path = c => 'cards/' + FILE[(c / 13) | 0] + '-' + RK[c % 13] + '.svg';
-  const table = $('table'), layer = $('cards');
+  const table = $('table'), layer = $('cards'), railsLayer = $('meldRails');
   const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const wait = ms => new Promise(r => setTimeout(r, calm ? Math.min(ms, 40) : ms));
   const els = [];
   let G = null, gen = 0, busy = false, peek = false, seq = 0, cw = 0, ch = 0, drag = null, skipClick = false, slots = [];
+  let shownScore = [0, 0], scoreAnimId = [0, 0];
 
+  /* ---- Card faces: all 52 + the back are fetched and decoded at startup and
+     stay attached for the life of the page, so a flip never waits on the network ---- */
+  const cardCache = [], faceReady = [];
+  let rerenderQueued = false;
+  function queueRender() {
+    if (rerenderQueued) return;
+    rerenderQueued = true;
+    requestAnimationFrame(() => { rerenderQueued = false; if (G) render(); });
+  }
+  function warm(src) {
+    const im = new Image();
+    im.decoding = 'async';
+    im.src = src;
+    cardCache.push(im);
+    return (im.decode ? im.decode() : new Promise(r => { im.onload = im.onerror = r; })).catch(() => {});
+  }
+  const backReady = warm('cards/back.svg');
   for (let c = 0; c < 52; c++) {
     const el = document.createElement('div');
     el.className = 'card';
-    el.innerHTML = '<div class="inner"><img class="face" alt="" draggable="false"><div class="rear"></div></div>';
+    el.innerHTML = '<div class="inner"><img class="face" alt="" draggable="false" loading="eager" decoding="sync"><div class="rear"></div></div>';
     el.card = c;
     el.zone = '';
+    const img = el.face = el.firstChild.firstChild;
+    const loaded = new Promise(res => {
+      const done = () => {
+        el.ok = img.naturalWidth > 0;
+        el.bad = !el.ok;
+        res();
+        if (el.wantUp) queueRender();
+      };
+      img.addEventListener('load', done, { once: true });
+      img.addEventListener('error', done, { once: true });
+    });
+    img.src = path(c);
+    faceReady.push(Promise.all([loaded, warm(path(c))]));
     layer.appendChild(el);
     els.push(el);
   }
+  function facesReady(cards, cap) {
+    return Promise.race([
+      Promise.all(cards.map(c => faceReady[c]).concat(backReady)),
+      new Promise(r => setTimeout(r, cap))
+    ]);
+  }
 
+  /* ---- Subtle Synthesized Web Audio Tactile Cues ---- */
+  let soundOn = true, audioCtx = null;
+  try { soundOn = localStorage.getItem(SND_KEY) !== '0'; } catch (e) {}
+  function syncSoundUi() {
+    const btn = $('soundToggle');
+    $('soundIconOn').hidden = !soundOn;
+    $('soundIconOff').hidden = soundOn;
+    btn.setAttribute('aria-label', soundOn ? 'Mute sound' : 'Unmute sound');
+  }
+  syncSoundUi();
+  function ensureAudio() {
+    if (!soundOn) return null;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      if (!audioCtx) audioCtx = new AC();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      return audioCtx;
+    } catch (e) { return null; }
+  }
+  function sfx(kind) {
+    const ctx = ensureAudio();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    try {
+      if (kind === 'card' || kind === 'tap') {
+        const osc = ctx.createOscillator(), g = ctx.createGain();
+        osc.type = 'triangle';
+        const f0 = kind === 'card' ? 320 : 540;
+        osc.frequency.setValueAtTime(f0, now);
+        osc.frequency.exponentialRampToValueAtTime(kind === 'card' ? 140 : 280, now + 0.045);
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.linearRampToValueAtTime(kind === 'card' ? 0.045 : 0.032, now + 0.006);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + 0.055);
+        osc.connect(g); g.connect(ctx.destination);
+        osc.start(now); osc.stop(now + 0.06);
+      } else if (kind === 'score' || kind === 'gin' || kind === 'loss') {
+        const notes = kind === 'gin'
+          ? [523.25, 659.25, 783.99, 1046.5]
+          : kind === 'score'
+            ? [440, 554.37, 659.25]
+            : [329.63, 277.18];
+        notes.forEach((freq, idx) => {
+          const osc = ctx.createOscillator(), g = ctx.createGain();
+          osc.type = 'sine';
+          const t0 = now + idx * 0.065;
+          osc.frequency.setValueAtTime(freq, t0);
+          g.gain.setValueAtTime(0.0001, t0);
+          g.gain.linearRampToValueAtTime(kind === 'gin' ? 0.055 : 0.04, t0 + 0.018);
+          g.gain.exponentialRampToValueAtTime(0.0001, t0 + (kind === 'gin' ? 0.55 : 0.34));
+          osc.connect(g); g.connect(ctx.destination);
+          osc.start(t0); osc.stop(t0 + 0.6);
+        });
+      }
+    } catch (e) {}
+  }
+
+  /* ---- Restrained Specular Celebration Motes (Canvas Overlay) ---- */
+  let fxMotes = [], fxRaf = 0;
+  function launchCelebration(colorKind) {
+    if (calm) return;
+    const canvas = $('fxCanvas');
+    const rect = table.getBoundingClientRect();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.max(1, Math.round(rect.width * dpr));
+    canvas.height = Math.max(1, Math.round(rect.height * dpr));
+    const cx = rect.width * 0.5, cy = rect.height * 0.44;
+    const count = colorKind === 'gin' ? 38 : 22;
+    const palette = ['rgba(244,252,248,', 'rgba(215,244,231,', 'rgba(255,255,255,'];
+    for (let i = 0; i < count; i++) {
+      const ang = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.45;
+      const spd = 1.6 + Math.random() * (colorKind === 'gin' ? 4.2 : 2.8);
+      fxMotes.push({
+        x: cx + (Math.random() - 0.5) * 40,
+        y: cy + (Math.random() - 0.5) * 20,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 1.1,
+        r: 1.5 + Math.random() * 2.6,
+        life: 1,
+        decay: 0.014 + Math.random() * 0.012,
+        col: palette[i % palette.length]
+      });
+    }
+    if (!fxRaf) fxLoop();
+  }
+  function fxLoop() {
+    const canvas = $('fxCanvas');
+    const ctx = canvas.getContext('2d');
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, canvas.width / dpr, canvas.height / dpr);
+    fxMotes = fxMotes.filter(m => m.life > 0.02);
+    for (const m of fxMotes) {
+      m.x += m.vx;
+      m.y += m.vy;
+      m.vx *= 0.965;
+      m.vy = m.vy * 0.965 + 0.035;
+      m.life -= m.decay;
+      const a = Math.max(0, m.life * 0.85);
+      ctx.beginPath();
+      ctx.arc(m.x, m.y, m.r, 0, Math.PI * 2);
+      ctx.fillStyle = m.col + a.toFixed(3) + ')';
+      ctx.fill();
+    }
+    if (fxMotes.length) fxRaf = requestAnimationFrame(fxLoop);
+    else { fxRaf = 0; ctx.clearRect(0, 0, canvas.width / dpr, canvas.height / dpr); }
+  }
+
+  /* ---- Animated Score Counter + Floating +N Pill ---- */
+  function setScoreDisplay(who, targetVal, animate) {
+    const el = $(who === YOU ? 'sYou' : 'sHouse');
+    if (scoreAnimId[who]) { cancelAnimationFrame(scoreAnimId[who]); scoreAnimId[who] = 0; }
+    const from = shownScore[who];
+    if (!animate || calm || from === targetVal) {
+      shownScore[who] = targetVal;
+      el.textContent = targetVal;
+      return;
+    }
+    const t0 = performance.now(), dur = 680;
+    const step = now => {
+      const p = Math.min(1, (now - t0) / dur);
+      const ease = 1 - Math.pow(1 - p, 3);
+      const cur = Math.round(from + (targetVal - from) * ease);
+      shownScore[who] = cur;
+      el.textContent = cur;
+      if (p < 1) scoreAnimId[who] = requestAnimationFrame(step);
+      else scoreAnimId[who] = 0;
+    };
+    scoreAnimId[who] = requestAnimationFrame(step);
+  }
+  function emitScoreDelta(who, pts, tag) {
+    const anchor = $(who === YOU ? 'anchorYou' : 'anchorHouse');
+    const cap = $(who === YOU ? 'capYou' : 'capHouse');
+    cap.classList.remove('pulse');
+    void cap.offsetWidth;
+    cap.classList.add('pulse');
+    const pill = document.createElement('span');
+    pill.className = 'score-delta tnum';
+    pill.textContent = '+' + pts + (tag ? ' ' + tag : '');
+    anchor.appendChild(pill);
+    setTimeout(() => pill.remove(), 1700);
+  }
+
+  /* ---- Engine & Worker Bridge (Server / WASM / Browser JS) ---- */
   let worker = null, waiting = null, asked = null, fallback = null;
   let serverOnline = false, wasmOnline = false, wasmLoading = false, wasmPct = 0, wasmFailed = false;
   let serverCores = 0, serverNeural = false, serverModels = 0, serverParams = 0, lastEngineMeta = null;
@@ -1001,7 +2037,7 @@ dialog.coach[open]{display:flex}
   }
 
   function updateEngineUi() {
-    const badge = $('engineBadge'), tel = $('engineTelemetry'), sel = $('engineMode');
+    const dot = $('engineDot'), txt = $('engineText'), tel = $('engineTelemetry'), sel = $('engineMode');
     const rv = $('rulesVariant'), mt = $('matchTarget'), hint = $('rulesHint');
     const mode = (G && G.engineMode) || 'apex';
     const variant = (G && G.rulesVariant) || 'standard';
@@ -1017,56 +2053,40 @@ dialog.coach[open]{display:flex}
       if (pendingHand && curLim !== expectedLim) {
         hint.hidden = false;
         const curTxt = curLim === 0 ? 'Gin only' : ('Knock ≤ ' + curLim);
-        hint.textContent = 'Current hand stays at ' + curTxt + '; ' + (variant === 'oklahoma' ? 'Oklahoma' : 'Standard') + ' rules apply on the next hand (or start a new match).';
+        hint.textContent = 'Current hand stays ' + curTxt + '; new rules apply next hand.';
       } else {
         hint.hidden = true;
         hint.textContent = '';
       }
     }
+    dot.className = 'dot';
     if (serverOnline) {
-      badge.classList.add('live');
-      if (mode === 'apex') {
-        badge.textContent = serverNeural
-          ? ((serverModels > 1 ? 'Tier 3 Ens · ' : 'Tier 3 · ') + serverCores + 'c')
-          : ('Apex · ' + serverCores + 'c');
-      } else {
-        badge.textContent = 'Original';
-      }
+      dot.classList.add('live');
+      txt.textContent = mode === 'apex' ? ('Apex · ' + serverCores + 'c') : 'Original';
       let line = serverNeural
-        ? ('Connected to Tier 3 ReBeL + CFR+ Rust server (' + serverCores + ' cores · ' + (serverModels > 1 ? (serverModels + '× neural ensemble · ') : '') + (serverParams / 1e6).toFixed(2) + 'M params).')
-        : ('Connected to native Rust server (' + serverCores + ' CPU cores).');
+        ? ('Tier 4 Neural Rust server · ' + serverCores + ' threads · ' + (serverParams / 1e6).toFixed(2) + 'M params')
+        : ('Native Rust server · ' + serverCores + ' threads');
       if (lastEngineMeta) {
-        line += ' Last move: ' + (lastEngineMeta.worlds || 0).toLocaleString() + ' worlds in ' + (lastEngineMeta.elapsedMs || 0) + ' ms';
-        if (typeof lastEngineMeta.winProb === 'number') line += ' · House win est. ' + lastEngineMeta.winProb.toFixed(1) + '%';
-        if (lastEngineMeta.neuralActive && typeof lastEngineMeta.cfrEntropy === 'number' && lastEngineMeta.cfrEntropy > 0.01) {
-          line += ' · CFR H=' + lastEngineMeta.cfrEntropy.toFixed(2);
-        }
+        line += ' · ' + (lastEngineMeta.worlds || 0).toLocaleString() + ' worlds (' + (lastEngineMeta.elapsedMs || 0) + ' ms)';
       }
       tel.textContent = line;
     } else if (wasmOnline) {
-      badge.classList.add('live');
-      badge.textContent = mode === 'apex'
-        ? (serverNeural ? 'Tier 3 · WASM' : 'Apex · WASM')
-        : 'Original';
+      dot.classList.add('live');
+      txt.textContent = mode === 'apex' ? 'Apex WASM' : 'Original';
       let line = serverNeural
-        ? ('Running Tier 3 ReBeL + CFR+ locally in browser WASM (' + (serverModels > 1 ? (serverModels + '× neural ensemble · ') : '') + (serverParams / 1e6).toFixed(2) + 'M params · 100% client-side).')
-        : 'Running Apex Rust engine locally in browser WASM.';
+        ? ('Tier 4 Neural WASM · ' + (serverParams / 1e6).toFixed(2) + 'M params · client-side')
+        : 'Apex Rust WASM · client-side';
       if (lastEngineMeta) {
-        line += ' Last move: ' + (lastEngineMeta.worlds || 0).toLocaleString() + ' worlds in ' + (lastEngineMeta.elapsedMs || 0) + ' ms';
-        if (typeof lastEngineMeta.winProb === 'number') line += ' · House win est. ' + lastEngineMeta.winProb.toFixed(1) + '%';
-        if (lastEngineMeta.neuralActive && typeof lastEngineMeta.cfrEntropy === 'number' && lastEngineMeta.cfrEntropy > 0.01) {
-          line += ' · CFR H=' + lastEngineMeta.cfrEntropy.toFixed(2);
-        }
+        line += ' · ' + (lastEngineMeta.worlds || 0).toLocaleString() + ' worlds (' + (lastEngineMeta.elapsedMs || 0) + ' ms)';
       }
       tel.textContent = line;
     } else if (wasmLoading) {
-      badge.classList.remove('live');
-      badge.textContent = 'Loading AI ' + wasmPct + '%';
-      tel.textContent = 'Downloading Tier 3 neural ensemble for client-side WASM (' + wasmPct + '%) — cached after first load.';
+      dot.classList.add('load');
+      txt.textContent = 'AI ' + wasmPct + '%';
+      tel.textContent = 'Loading Tier 4 WASM (' + wasmPct + '%)…';
     } else {
-      badge.classList.remove('live');
-      badge.textContent = 'Browser JS';
-      tel.textContent = 'WASM unavailable — using built-in browser JS worker fallback.';
+      txt.textContent = 'Local JS';
+      tel.textContent = 'Built-in browser JS engine.';
     }
   }
 
@@ -1144,7 +2164,7 @@ dialog.coach[open]{display:flex}
     return { handsObserved: 0, totalOppKnocks: 0, sumOppKnockDw: 0, totalOppGins: 0, totalOppTakes: 0, totalOppTurns: 0 };
   }
 
-  function ensureCoachState() {
+  function ensureState() {
     if (!G.oppProfile) G.oppProfile = defaultOppProfile();
     if (!G.decisions) G.decisions = [];
     if (!G.matchReports) G.matchReports = [];
@@ -1153,6 +2173,9 @@ dialog.coach[open]{display:flex}
     if (typeof G.targetScore !== 'number' || (G.targetScore !== 100 && G.targetScore !== 250)) G.targetScore = 100;
     if (G.st && typeof G.st.knockLimit !== 'number') G.st.knockLimit = 10;
     if (typeof G.turnCounter !== 'number') G.turnCounter = 1;
+    if (!G.sortMode || !['melds', 'rank', 'suit'].includes(G.sortMode)) G.sortMode = 'melds';
+    if (typeof G.customOrder !== 'boolean') G.customOrder = false;
+    if (!Array.isArray(G.streak) || G.streak.length !== 2) G.streak = [0, 0];
   }
 
   async function requestHandAnalysis() {
@@ -1207,6 +2230,39 @@ dialog.coach[open]{display:flex}
     render();
   }
 
+  /* ---- Smart Hand Sorting + Always-Draggable Order ---- */
+  function sortCards(hand, mode) {
+    const cmpRank = (a, b) => (a % 13) - (b % 13) || ((a / 13) | 0) - ((b / 13) | 0);
+    const cmpSuit = (a, b) => ((a / 13) | 0) - ((b / 13) | 0) || (a % 13) - (b % 13);
+    if (mode === 'rank') return hand.slice().sort(cmpRank);
+    if (mode === 'suit') return hand.slice().sort(cmpSuit);
+    // Smart 'melds' sort: optimal melds grouped on left (runs sorted ascending, sets by suit),
+    // deadwood sorted by rank ascending on right so pairs & high-value discards jump out!
+    const a = Gin.analyze(hand);
+    const sortedMelds = a.melds.map(m => {
+      const isSet = m[0] % 13 === m[1] % 13;
+      return m.slice().sort(isSet ? cmpSuit : cmpRank);
+    }).sort((m1, m2) => (m1[0] % 13) - (m2[0] % 13) || m2.length - m1.length);
+    const dead = a.dead.slice().sort(cmpRank);
+    return [].concat(...sortedMelds, dead);
+  }
+
+  function syncHandOrder() {
+    const hand = G.st.hands[YOU];
+    if (!G.customOrder) {
+      G.arr = sortCards(hand, G.sortMode || 'melds');
+      return G.arr;
+    }
+    G.arr = (G.arr || []).filter(c => hand.includes(c));
+    for (const c of hand) if (!G.arr.includes(c)) G.arr.push(c);
+    return G.arr;
+  }
+
+  function deadwoodNow(without) {
+    const h = without >= 0 ? G.st.hands[YOU].filter(c => c !== without) : G.st.hands[YOU];
+    return Gin.deadwood(h);
+  }
+
   function randInt(n) {
     try {
       const a = new Uint32Array(1), lim = Math.floor(4294967296 / n) * n;
@@ -1243,9 +2299,8 @@ dialog.coach[open]{display:flex}
   function tally() {
     const st = G.st;
     if (st.phase !== 'over' || G.scored) return;
-    ensureCoachState();
+    ensureState();
     G.scored = true;
-    // Record public opponent tendencies for online match adaptation
     G.oppProfile.handsObserved++;
     for (const e of st.log) {
       if (e.p === YOU) {
@@ -1254,29 +2309,44 @@ dialog.coach[open]{display:flex}
       }
     }
     if (st.result.type !== 'void') {
+      const w = st.result.winner, l = 1 - w;
       if (st.result.knocker === YOU) {
         G.oppProfile.totalOppKnocks++;
         G.oppProfile.sumOppKnockDw += st.result.dw[YOU];
         if (st.result.type === 'gin') G.oppProfile.totalOppGins++;
       }
-      G.score[st.result.winner] += st.result.points;
-      G.dealer = st.result.winner;
-      G.done = G.score[st.result.winner] >= (G.targetScore || 100);
+      G.score[w] += st.result.points;
+      G.streak[w] = (G.streak[w] || 0) + 1;
+      G.streak[l] = 0;
+      G.dealer = w;
+      G.done = G.score[w] >= (G.targetScore || 100);
+      setScoreDisplay(w, G.score[w], true);
+      const tag = st.result.type === 'gin' ? 'GIN' : st.result.type === 'undercut' ? 'UNDERCUT' : '';
+      emitScoreDelta(w, st.result.points, tag);
+      if (w === YOU) {
+        sfx(st.result.type === 'gin' || G.done ? 'gin' : 'score');
+        launchCelebration(st.result.type === 'gin' || G.done ? 'gin' : 'win');
+      } else {
+        sfx('loss');
+      }
     }
     requestHandAnalysis();
   }
 
   function newMatch() {
-    const prevManual = G ? G.manual : true;
+    const prevSort = (G && G.sortMode) || 'melds';
     const prevMode = (G && G.engineMode) || 'apex';
     const prevRules = (G && G.rulesVariant) || 'standard';
     const prevTarget = (G && G.targetScore) || 100;
     G = {
-      score: [0, 0], dealer: HOUSE, done: false, dealt: 21, manual: prevManual,
+      score: [0, 0], streak: [0, 0], dealer: HOUSE, done: false, dealt: 21,
+      sortMode: prevSort, customOrder: false,
       engineMode: prevMode, rulesVariant: prevRules, targetScore: prevTarget,
       oppProfile: defaultOppProfile(), matchReports: [],
       decisions: [], lastReport: null, turnCounter: 1
     };
+    setScoreDisplay(YOU, 0, false);
+    setScoreDisplay(HOUSE, 0, false);
     updateEngineUi();
     newHand(true);
   }
@@ -1285,15 +2355,17 @@ dialog.coach[open]{display:flex}
     const my = ++gen;
     busy = true;
     peek = false;
+    drag = null;
     coachLoading = false;
-    ensureCoachState();
+    ensureState();
     const deck = shuffle();
     const lim = G.rulesVariant === 'oklahoma' ? Gin.oklahomaLimit(deck[20]) : 10;
     const st = G.st = Gin.deal(deck, G.dealer, lim), nd = 1 - G.dealer;
     G.order = [];
     for (let i = 0; i < 10; i++) G.order.push(st.hands[nd][i], st.hands[G.dealer][i]);
     G.order.push(st.up);
-    G.arr = st.hands[YOU].slice();
+    G.customOrder = false;
+    G.arr = sortCards(st.hands[YOU], G.sortMode);
     G.sel = -1;
     G.fresh = -1;
     G.scored = false;
@@ -1304,25 +2376,22 @@ dialog.coach[open]{display:flex}
     G.lastReport = null;
     G.turnCounter = 1;
     render(first);
-    await wait(first ? 250 : 560);
+    await Promise.all([wait(first ? 220 : 520), facesReady([st.up].concat(st.hands[YOU]), 350)]);
     for (let k = 1; k <= 21; k++) {
       if (my !== gen) return;
       G.dealt = k;
+      if (k % 4 === 1) sfx('card');
       render();
-      await wait(k === 21 ? 420 : 64);
+      await wait(k === 21 ? 360 : 56);
     }
     if (my !== gen) return;
-    const dealtBy = G.dealer === HOUSE ? 'The House dealt.' : 'You dealt.';
     if (G.rulesVariant === 'oklahoma') {
-      G.msg = dealtBy + (st.knockLimit === 0
-        ? ' Ace upcard — Gin only.'
-        : ' Upcard ' + nm(st.up) + ' — knock with ' + st.knockLimit + ' or less.');
+      G.msg = st.knockLimit === 0 ? 'Ace upcard · Gin only' : ('Upcard ' + nm(st.up) + ' · Knock ≤ ' + st.knockLimit);
     } else {
-      G.msg = dealtBy;
+      G.msg = '';
     }
     busy = false;
     after();
-    for (let c = 0; c < 52; c++) new Image().src = path(c);
   }
 
   function after() {
@@ -1345,20 +2414,21 @@ dialog.coach[open]{display:flex}
       seen.targetScore = G.targetScore || 100;
       const a = await askHouse(seen);
       if (my !== gen) return;
-      await wait(Math.max(0, 560 - (performance.now() - t0)));
+      await wait(Math.max(0, 520 - (performance.now() - t0)));
       if (my !== gen) return;
       const top = st.pile[st.pile.length - 1];
       Gin.act(st, a);
-      if (a.t === 'pass') G.msg = 'The House passed.';
-      else if (a.t === 'disc') G.msg = 'The House ' + G.drew + ' and threw the ' + nm(a.c) + '.';
+      sfx('card');
+      if (a.t === 'pass') G.msg = 'House passed';
+      else if (a.t === 'disc') G.msg = 'House ' + G.drew + ' · threw ' + nm(a.c);
       else {
-        G.drew = a.t === 'take' ? 'took the ' + nm(top) : 'drew';
-        G.msg = a.t === 'take' ? 'The House took the ' + nm(top) + '.' : 'The House drew from the stock.';
+        G.drew = a.t === 'take' ? 'took ' + nm(top) : 'drew';
+        G.msg = a.t === 'take' ? 'House took ' + nm(top) : 'House drew';
       }
       tally();
       save();
       render();
-      await wait(a.t === 'pass' ? 240 : 480);
+      await wait(a.t === 'pass' ? 220 : 440);
       if (my !== gen) return;
     }
     busy = false;
@@ -1367,38 +2437,37 @@ dialog.coach[open]{display:flex}
 
   function you(a) {
     const st = G.st;
-    ensureCoachState();
-    // Snapshot the player's true imperfect-information view BEFORE mutating state!
+    ensureState();
     const preView = Gin.view(st, YOU);
     preView.score = [G.score[YOU], G.score[HOUSE]];
     preView.knockLimit = typeof st.knockLimit === 'number' ? st.knockLimit : 10;
     preView.targetScore = G.targetScore || 100;
     const prePhase = st.phase;
-    let manualLaidDw = null, manualBestDw = null;
-    if (a.t === 'disc' && a.knock && a.melds) {
-      const rem = st.hands[YOU].filter(x => x !== a.c);
-      manualBestDw = Gin.deadwood(rem);
-      manualLaidDw = Gin.arrange(mineOrder().filter(x => x !== a.c)).dw;
-    }
     try { Gin.act(st, a); } catch (e) { return; }
     if (prePhase !== 'forced') {
       G.decisions.push({
         turn: G.turnCounter,
         view: preView,
         chosen: { t: a.t, c: a.c, knock: !!a.knock },
-        manualLaidDw,
-        manualBestDw
+        manualLaidDw: null,
+        manualBestDw: null
       });
     }
-    if (a.t === 'pass') G.msg = 'You passed.';
-    else if (a.t === 'disc') {
+    if (a.t === 'pass') {
+      sfx('tap');
+      G.msg = '';
+    } else if (a.t === 'disc') {
+      sfx('card');
       G.turnCounter++;
       G.sel = -1;
       G.fresh = -1;
       G.msg = '';
+      syncHandOrder();
     } else {
+      sfx('card');
       G.fresh = st.hands[YOU][st.hands[YOU].length - 1];
-      G.msg = (a.t === 'take' ? 'You took the ' : 'You drew the ') + nm(G.fresh) + '.';
+      G.msg = '';
+      syncHandOrder();
     }
     after();
   }
@@ -1407,35 +2476,28 @@ dialog.coach[open]{display:flex}
     const st = G.st;
     if (peek) {
       peek = false;
+      sfx('tap');
       return render();
     }
     if (busy || st.phase === 'over' || st.turn !== YOU) return;
     if (st.hands[YOU].includes(c)) {
       if (st.phase !== 'disc') return;
-      if (c === st.taken) G.msg = 'You just picked up the ' + nm(c) + ', so it stays this turn.';
-      else if (G.sel === c) return you({ t: 'disc', c, knock: false });
-      else {
+      if (c === st.taken) {
+        G.msg = nm(c) + ' stays this turn';
+        sfx('tap');
+      } else if (G.sel === c) {
+        return you({ t: 'disc', c, knock: false });
+      } else {
         G.sel = c;
         G.msg = '';
+        sfx('tap');
       }
       return render();
     }
-    const top = st.pile[st.pile.length - 1];
+    const top = st.pile.length ? st.pile[st.pile.length - 1] : -1;
     if (c === st.stock[0] && (st.phase === 'draw' || st.phase === 'forced')) you({ t: 'stock' });
-    else if (c === top && (st.phase === 'draw' || st.phase === 'first')) you({ t: 'take' });
-    else if (c === top && st.phase === 'disc' && G.sel >= 0) you({ t: 'disc', c: G.sel, knock: false });
-  }
-
-  function mineOrder() {
-    const hand = G.st.hands[YOU];
-    G.arr = (G.arr || []).filter(c => hand.includes(c));
-    for (const c of hand) if (!G.arr.includes(c)) G.arr.push(c);
-    return G.arr;
-  }
-
-  function deadwoodNow(without) {
-    if (G.manual) return Gin.arrange(mineOrder().filter(c => c !== without)).dw;
-    return Gin.deadwood(G.st.hands[YOU].filter(c => c !== without));
+    else if (top >= 0 && c === top && (st.phase === 'draw' || st.phase === 'first')) you({ t: 'take' });
+    else if (top >= 0 && c === top && st.phase === 'disc' && G.sel >= 0) you({ t: 'disc', c: G.sel, knock: false });
   }
 
   function groupsOf(p) {
@@ -1448,9 +2510,20 @@ dialog.coach[open]{display:flex}
       return gs;
     }
     if (p === YOU) {
-      if (G.manual) return Gin.arrange(mineOrder()).groups;
-      const a = Gin.analyze(st.hands[YOU]);
-      return a.melds.map(m => ({ kind: 'meld', cards: m })).concat({ kind: 'dead', cards: a.dead });
+      const order = syncHandOrder();
+      if (!G.customOrder && G.sortMode === 'melds') {
+        const a = Gin.analyze(st.hands[YOU]);
+        const cmpRank = (x, y) => (x % 13) - (y % 13) || ((x / 13) | 0) - ((y / 13) | 0);
+        const cmpSuit = (x, y) => ((x / 13) | 0) - ((y / 13) | 0) || (x % 13) - (y % 13);
+        const sortedMelds = a.melds.map(m => {
+          const isSet = m[0] % 13 === m[1] % 13;
+          return m.slice().sort(isSet ? cmpSuit : cmpRank);
+        }).sort((m1, m2) => (m1[0] % 13) - (m2[0] % 13) || m2.length - m1.length);
+        const dead = a.dead.slice().sort(cmpRank);
+        return sortedMelds.map(m => ({ kind: 'meld', cards: m })).concat({ kind: 'dead', cards: dead });
+      }
+      // In Rank/Suit/Custom order, detect contiguous melds visually for subtle rail grouping
+      return Gin.arrange(order).groups;
     }
     const held = [];
     for (const e of st.log) {
@@ -1467,17 +2540,17 @@ dialog.coach[open]{display:flex}
     if (!n) return out;
     const w = cw * scale, gap = w * gapF, gaps = gap * (gs.length - 1);
     const step = n > 1 ? Math.min(w * stepF, (z.w - w - gaps) / (n - 1)) : 0;
-    const sweep = Math.min(arc, n * 1.2);
+    const sweep = Math.min(arc, n * 1.05);
     let x = z.cx - (step * (n - 1) + gaps) / 2, i = 0;
-    for (const g of gs) {
+    gs.forEach((g, gi) => {
       for (const c of g.cards) {
         const t = n > 1 ? i / (n - 1) - 0.5 : 0;
-        out.push({ c, kind: g.kind, x, y: t * t * ch * scale * 0.3 * dir, rot: t * sweep * dir });
+        out.push({ c, kind: g.kind, gi, x, y: t * t * ch * scale * 0.24 * dir, rot: t * sweep * dir });
         x += step;
         i++;
       }
       x += gap;
-    }
+    });
     return out;
   }
 
@@ -1486,21 +2559,15 @@ dialog.coach[open]{display:flex}
     el.style.transform = 'translate(' + (o.x - cw / 2).toFixed(1) + 'px,' + (o.y - ch / 2).toFixed(1) + 'px) rotate(' + (o.rot || 0).toFixed(2) + 'deg) scale(' + (o.scale || 1) + ')';
     el.z = o.z;
     if (el.zone && el.zone !== o.zone) {
-      // A card changing piles flies above everything, then settles into its layer.
       el.style.zIndex = 3000 + (++seq);
       clearTimeout(el.timer);
-      el.timer = setTimeout(() => { el.timer = 0; el.style.zIndex = el.z; }, 480);
+      el.timer = setTimeout(() => { el.timer = 0; el.style.zIndex = el.z; }, 460);
     } else if (!el.timer) el.style.zIndex = o.z;
     el.zone = o.zone;
-    const img = el.firstChild.firstChild;
-    clearTimeout(el.hide);
-    if (o.up && !el.shown) {
-      img.src = path(c);
-      el.shown = true;
-    } else if (!o.up && el.shown) {
-      el.hide = setTimeout(() => { img.removeAttribute('src'); el.shown = false; }, 520);
-    }
-    el.classList.toggle('up', !!o.up);
+    // A card only turns face-up once its face image is in; until then it keeps its back.
+    const faceIn = !!(el.ok || el.bad);
+    el.wantUp = !!o.up && !faceIn;
+    el.classList.toggle('up', !!o.up && faceIn);
     el.classList.toggle('live', !!o.live);
     el.classList.toggle('sel', !!o.sel);
     el.classList.toggle('fresh', !!o.fresh);
@@ -1518,6 +2585,22 @@ dialog.coach[open]{display:flex}
     }
   }
 
+  function updateSortSeg() {
+    const seg = $('sortSeg'), thumb = $('segThumb');
+    const mode = G.sortMode || 'melds';
+    seg.classList.toggle('custom', !!G.customOrder);
+    let activeBtn = null;
+    seg.querySelectorAll('[data-sort]').forEach(b => {
+      const on = b.dataset.sort === mode;
+      b.setAttribute('aria-pressed', String(on));
+      if (on) activeBtn = b;
+    });
+    if (activeBtn) {
+      thumb.style.width = activeBtn.offsetWidth + 'px';
+      thumb.style.transform = 'translateX(' + (activeBtn.offsetLeft - 4) + 'px)';
+    }
+  }
+
   function esc(s) {
     return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
@@ -1525,7 +2608,7 @@ dialog.coach[open]{display:flex}
   function cardPill(c, isTop) {
     const suit = (c / 13) | 0;
     const red = suit === 1 || suit === 2;
-    return '<span class="cpill' + (red ? ' red' : '') + (isTop ? ' top' : '') + '">' + nm(c) + '</span>';
+    return '<span class="cpill tnum' + (red ? ' red' : '') + (isTop ? ' top' : '') + '">' + nm(c) + '</span>';
   }
 
   function renderCoachDialog() {
@@ -1535,7 +2618,7 @@ dialog.coach[open]{display:flex}
     if (coachTab === 'match') {
       const reps = (G && G.matchReports) || [];
       if (!reps.length) {
-        body.innerHTML = '<p>Finish at least one hand to see your cumulative match accuracy and biggest leaks.</p>';
+        body.innerHTML = '<p class="mmeta">Complete one hand to view match leaks.</p>';
         foot.textContent = '';
         return;
       }
@@ -1556,56 +2639,55 @@ dialog.coach[open]{display:flex}
       }
       const catNames = {
         missed_gin: 'Missed Gin',
-        missed_knock: 'Missed Knock Timing',
-        bad_knock: 'Risky / Premature Knocks',
-        wrong_knock_card: 'Knock Layoff Exposure',
-        unsafe_discard: 'Unsafe Discards (Feeding House)',
-        killed_outs: 'Breaking Live Meld Equity',
-        deadwood_leak: 'Holding High Deadwood',
-        discard_shape: 'Discard Selection',
-        bad_take: 'Over-taking Discards (Hand Exposure)',
-        missed_take: 'Missed Discard Pickups',
-        manual_layout: 'Manual Meld Arrangement'
+        missed_knock: 'Missed Knock',
+        bad_knock: 'Premature Knock',
+        wrong_knock_card: 'Layoff Exposure',
+        unsafe_discard: 'Unsafe Discards',
+        killed_outs: 'Broken Meld Equity',
+        deadwood_leak: 'High Deadwood',
+        discard_shape: 'Discard Shape',
+        bad_take: 'Over-Taking Discards',
+        missed_take: 'Missed Pickups',
+        manual_layout: 'Meld Layout'
       };
       const sortedCats = Object.entries(cats).sort((a, b) => b[1].pts - a[1].pts);
       const maxPts = sortedCats.length ? Math.max(1, sortedCats[0][1].pts) : 1;
 
       let html = '<div class="coach-summary">'
-        + '<div class="cstat"><small>Match Accuracy</small><strong>' + avgAcc.toFixed(1) + '%</strong><span class="sub">' + reps.length + ' hand' + (reps.length === 1 ? '' : 's') + '</span></div>'
-        + '<div class="cstat"><small>Errors</small><strong>' + (totB + totM + totI) + '</strong><span class="sub">' + totB + 'B · ' + totM + 'M · ' + totI + 'I</span></div>'
-        + '<div class="cstat"><small>Total EV Lost</small><strong>-' + totPts.toFixed(1) + '</strong><span class="sub">expected pts</span></div>'
+        + '<div class="cstat"><small>Accuracy</small><strong class="tnum">' + avgAcc.toFixed(1) + '%</strong><span class="sub tnum">' + reps.length + ' hand' + (reps.length === 1 ? '' : 's') + '</span></div>'
+        + '<div class="cstat"><small>Errors</small><strong class="tnum">' + (totB + totM + totI) + '</strong><span class="sub tnum">' + totB + 'B · ' + totM + 'M · ' + totI + 'I</span></div>'
+        + '<div class="cstat"><small>EV Lost</small><strong class="tnum">-' + totPts.toFixed(1) + '</strong><span class="sub">pts</span></div>'
         + '</div>';
 
       if (sortedCats.length) {
-        html += '<h3 style="margin:6px 0 10px;font-weight:500;font-size:18px">Ranked Leaks This Match</h3>';
+        html += '<div class="sec-h">Top Leaks</div>';
         for (const [k, v] of sortedCats) {
           const pct = Math.min(100, (v.pts / maxPts) * 100);
-          html += '<div class="leak-row"><div><b>' + esc(catNames[k] || k) + '</b> <span class="mmeta">(' + v.count + 'x)</span></div>'
-            + '<div class="mloss">-' + v.pts.toFixed(1) + ' pts · -' + v.win.toFixed(1) + '% win</div>'
+          html += '<div class="leak-row"><div><b>' + esc(catNames[k] || k) + '</b> <span class="mmeta tnum">(' + v.count + '×)</span></div>'
+            + '<div class="mloss tnum">-' + v.pts.toFixed(1) + ' pts · -' + v.win.toFixed(1) + '%</div>'
             + '<div class="leak-bar"><i style="width:' + pct.toFixed(1) + '%"></i></div></div>';
         }
       } else {
-        html += '<div class="coach-headline">Spotless match so far — zero exploitable mistakes recorded!</div>';
+        html += '<div class="coach-headline">Clean match — zero mistakes recorded.</div>';
       }
 
-      html += '<h3 style="margin:14px 0 8px;font-weight:500;font-size:18px">Hand-by-Hand Log</h3>';
+      html += '<div class="sec-h">Hands</div>';
       for (const r of reps.slice().reverse()) {
         const errs = r.blunders + r.mistakes + r.inaccuracies;
-        const outcome = r.result === 'void' ? 'Void' : ((r.winner === YOU ? 'Won +' : 'Lost -') + r.points + ' (' + r.result + ')');
-        html += '<div class="leak-row"><div><b>Hand ' + r.handNum + '</b> · ' + outcome + '</div>'
-          + '<div class="mmeta">' + r.accuracyPct.toFixed(0) + '% acc · ' + (errs ? errs + ' mistake' + (errs === 1 ? '' : 's') : 'Clean') + '</div></div>';
+        const outcome = r.result === 'void' ? 'Void' : ((r.winner === YOU ? '+' : '-') + r.points + ' · ' + r.result);
+        html += '<div class="leak-row"><div><b>Hand ' + r.handNum + '</b> <span class="mmeta tnum">' + outcome + '</span></div>'
+          + '<div class="mmeta tnum">' + r.accuracyPct.toFixed(0) + '% · ' + (errs ? errs + ' err' : 'Clean') + '</div></div>';
       }
       body.innerHTML = html;
-      foot.textContent = 'Aggregated across ' + reps.length + ' completed hand' + (reps.length === 1 ? '' : 's');
+      foot.textContent = reps.length + ' hand' + (reps.length === 1 ? '' : 's') + ' audited';
       return;
     }
 
-    // "This Hand" tab
     const rep = G && G.lastReport;
     if (!rep) {
       body.innerHTML = coachLoading
-        ? '<p>Running multi-core Bayesian analysis on every move you made…</p>'
-        : '<p>No completed hand report yet. Finish the current hand to see your mistake breakdown.</p>';
+        ? '<p class="mmeta">Auditing hand…</p>'
+        : '<p class="mmeta">Finish the hand to inspect moves.</p>';
       foot.textContent = '';
       return;
     }
@@ -1614,51 +2696,51 @@ dialog.coach[open]{display:flex}
     const shown = coachFilter === 'mistakes' ? errs : rep.moves;
 
     let html = '<div class="coach-summary">'
-      + '<div class="cstat"><small>Hand Accuracy</small><strong>' + rep.accuracyPct.toFixed(1) + '%</strong><span class="sub">' + rep.decisionsAnalyzed + ' decisions</span></div>'
-      + '<div class="cstat"><small>Blunders / Mistakes</small><strong>' + rep.blunders + ' / ' + rep.mistakes + '</strong><span class="sub">' + rep.inaccuracies + ' inaccurac' + (rep.inaccuracies === 1 ? 'y' : 'ies') + '</span></div>'
-      + '<div class="cstat"><small>EV Left on Table</small><strong>-' + rep.totalPtsLoss.toFixed(1) + ' pts</strong><span class="sub">-' + rep.totalWinLossPct.toFixed(1) + '% match equity</span></div>'
-      + '<div class="cstat"><small>Biggest Leak</small><strong style="font-size:15px;line-height:1.25;margin-top:4px">' + esc(rep.topLeak) + '</strong></div>'
+      + '<div class="cstat"><small>Accuracy</small><strong class="tnum">' + rep.accuracyPct.toFixed(1) + '%</strong><span class="sub tnum">' + rep.decisionsAnalyzed + ' moves</span></div>'
+      + '<div class="cstat"><small>Errors</small><strong class="tnum">' + rep.blunders + ' / ' + rep.mistakes + '</strong><span class="sub tnum">' + rep.inaccuracies + ' inacc</span></div>'
+      + '<div class="cstat"><small>EV Lost</small><strong class="tnum">-' + rep.totalPtsLoss.toFixed(1) + '</strong><span class="sub tnum">-' + rep.totalWinLossPct.toFixed(1) + '% win</span></div>'
+      + '<div class="cstat"><small>Top Leak</small><strong class="txt">' + esc(rep.topLeak) + '</strong></div>'
       + '</div>';
 
     html += '<div class="coach-headline">' + esc(rep.headline) + '</div>';
     html += '<div class="coach-bar">'
       + '<div class="coach-filter">'
-      + '<button type="button" class="ctab' + (coachFilter === 'mistakes' ? ' on' : '') + '" data-cfilter="mistakes">Mistakes only (' + errs.length + ')</button>'
-      + '<button type="button" class="ctab' + (coachFilter === 'all' ? ' on' : '') + '" data-cfilter="all">All moves (' + rep.moves.length + ')</button>'
+      + '<button type="button" class="ctab' + (coachFilter === 'mistakes' ? ' on' : '') + '" data-cfilter="mistakes">Mistakes (' + errs.length + ')</button>'
+      + '<button type="button" class="ctab' + (coachFilter === 'all' ? ' on' : '') + '" data-cfilter="all">All (' + rep.moves.length + ')</button>'
       + '</div>'
-      + '<span class="mmeta">Evaluated from your true info only · ' + rep.elapsedMs + ' ms</span>'
+      + '<span class="mmeta tnum">' + rep.elapsedMs + ' ms</span>'
       + '</div>';
 
     if (!shown.length) {
-      html += '<div class="mcard best"><div class="mtitle">Zero mistakes found!</div><p class="mexp">Every decision you made matched or stayed within the statistical margin of the Apex Grandmaster engine. Switch to "All moves" to inspect the full turn-by-turn evaluation.</p></div>';
+      html += '<div class="mcard best"><div class="mtitle">Zero mistakes</div><p class="mexp">Every decision matched Apex within margin. Switch to All to inspect each turn.</p></div>';
     } else {
       for (const m of shown) {
         const phaseName = m.phase === 'first' ? 'Upcard' : m.phase === 'draw' ? 'Draw' : m.phase === 'disc' ? 'Discard' : 'Layout';
         const isErr = m.severity === 'blunder' || m.severity === 'mistake' || m.severity === 'inaccuracy';
         const lossTxt = isErr
-          ? ('-' + m.winLossPct.toFixed(1) + '% win · -' + m.ptsLoss.toFixed(1) + ' pts')
+          ? ('-' + m.winLossPct.toFixed(1) + '% · -' + m.ptsLoss.toFixed(1) + ' pts')
           : (m.severity === 'best' ? 'Optimal' : 'Near-optimal');
         const handHtml = (m.hand || []).slice().sort((a, b) => (a % 13) - (b % 13) || a - b).map(c => cardPill(c, false)).join('');
         const altsHtml = (m.alternatives && m.alternatives.length > 1)
-          ? '<div class="malts"><span>Top engine lines:</span>' + m.alternatives.map((a, idx) => '<span>#' + (idx + 1) + ' ' + esc(a.label) + ' (' + a.winPct.toFixed(1) + '% / ' + (a.evPts >= 0 ? '+' : '') + a.evPts.toFixed(1) + ' pts)</span>').join('') + '</div>'
+          ? '<div class="malts tnum"><span>Lines:</span>' + m.alternatives.map((a, idx) => '<span>#' + (idx + 1) + ' ' + esc(a.label) + ' (' + a.winPct.toFixed(1) + '%)</span>').join('') + '</div>'
           : '';
         html += '<article class="mcard ' + esc(m.severity) + '">'
-          + '<div class="mhead"><div><span class="sev ' + esc(m.severity) + '">' + esc(m.severity) + '</span><span class="mmeta">Turn ' + m.turn + ' · ' + phaseName + ' · ' + m.stockLeft + ' in stock' + (m.oppEstDw ? ' · House est. ~' + m.oppEstDw.toFixed(0) + ' dw' : '') + '</span></div>'
-          + '<span class="mloss">' + lossTxt + '</span></div>'
+          + '<div class="mhead"><div><span class="sev ' + esc(m.severity) + '">' + esc(m.severity) + '</span><span class="mmeta tnum">T' + m.turn + ' · ' + phaseName + ' · ' + m.stockLeft + ' stock</span></div>'
+          + '<span class="mloss tnum">' + lossTxt + '</span></div>'
           + '<h4 class="mtitle">' + esc(m.title) + '</h4>'
           + '<div class="mcompare">'
-          + '<div class="mpick"><small>You played</small><b>' + esc(m.chosenLabel) + '</b>' + (m.phase !== 'layout' ? '<span>' + m.chosenWinPct.toFixed(1) + '% match win · ' + (m.chosenEvPts >= 0 ? '+' : '') + m.chosenEvPts.toFixed(1) + ' EV pts</span>' : '') + '</div>'
-          + '<div class="mpick bestpick"><small>Apex best move</small><b>' + esc(m.bestLabel) + '</b>' + (m.phase !== 'layout' ? '<span>' + m.bestWinPct.toFixed(1) + '% match win · ' + (m.bestEvPts >= 0 ? '+' : '') + m.bestEvPts.toFixed(1) + ' EV pts</span>' : '') + '</div>'
+          + '<div class="mpick"><small>Played</small><b>' + esc(m.chosenLabel) + '</b>' + (m.phase !== 'layout' ? '<span class="tnum">' + m.chosenWinPct.toFixed(1) + '% win · ' + (m.chosenEvPts >= 0 ? '+' : '') + m.chosenEvPts.toFixed(1) + ' EV</span>' : '') + '</div>'
+          + '<div class="mpick bestpick"><small>Apex Best</small><b>' + esc(m.bestLabel) + '</b>' + (m.phase !== 'layout' ? '<span class="tnum">' + m.bestWinPct.toFixed(1) + '% win · ' + (m.bestEvPts >= 0 ? '+' : '') + m.bestEvPts.toFixed(1) + ' EV</span>' : '') + '</div>'
           + '</div>'
           + '<p class="mexp">' + esc(m.explanation) + '</p>'
-          + '<div class="mhand"><span>Hand:</span>' + handHtml + '<span style="margin-left:6px">Top discard:</span>' + cardPill(m.topPile, true) + '</div>'
+          + '<div class="mhand"><span>Hand</span>' + handHtml + (typeof m.topPile === 'number' && m.topPile >= 0 && m.topPile < 52 ? ('<span class="gap">Top</span>' + cardPill(m.topPile, true)) : '') + '</div>'
           + altsHtml
           + '</article>';
       }
     }
 
     body.innerHTML = html;
-    foot.textContent = 'Strict imperfect-info audit (the engine judges only what you could know at each turn).';
+    foot.textContent = 'Imperfect-info audit';
   }
 
   function openCoach(tab) {
@@ -1667,49 +2749,53 @@ dialog.coach[open]{display:flex}
     $('coachDialog').showModal();
   }
 
-  function verdict() {
-    const r = G.st.result, Who = p => (p === YOU ? 'You' : 'The House'), who = p => (p === YOU ? 'you' : 'the House');
-    let h, d;
+  function outcomeMarkup() {
+    const r = G.st.result, target = G.targetScore || 100;
+    let title = 'VOID', cls = '', ptsHtml = '<span class="out-pts void">0</span>';
+    const chips = [];
     if (r.type === 'void') {
-      h = 'Hand void';
-      d = 'The stock ran down to two cards. Nobody scores and the same dealer deals again.';
+      chips.push('<span class="ochip">Stock exhausted</span>');
     } else {
-      const k = r.knocker, o = 1 - k;
-      const laid = r.laid.length ? ' after laying off ' + r.laid.map(nm).join(' ') : '';
-      if (r.type === 'gin') {
-        h = Who(k) + ' went gin';
-        d = '25 plus ' + r.dw[o] + ' deadwood: ' + r.points + ' to ' + who(k) + '.';
+      const wonByYou = r.winner === YOU;
+      cls = wonByYou ? 'win-you' : 'win-house';
+      if (G.done) {
+        title = G.score[YOU] >= target ? 'MATCH WON' : 'HOUSE WINS';
+      } else if (r.type === 'gin') {
+        title = wonByYou ? 'GIN' : 'HOUSE GIN';
       } else if (r.type === 'undercut') {
-        h = Who(o) + ' undercut the knock';
-        d = Who(k) + ' knocked with ' + r.dw[k] + ' and ' + who(o) + ' got down to ' + r.dw[o] + laid + '. 25 plus ' + (r.dw[k] - r.dw[o]) + ': ' + r.points + ' to ' + who(o) + '.';
+        title = wonByYou ? 'UNDERCUT' : 'UNDERCUT BY HOUSE';
       } else {
-        h = Who(k) + ' knocked with ' + r.dw[k];
-        d = Who(o) + ' had ' + r.dw[o] + ' left' + laid + '. ' + r.points + ' to ' + who(k) + '.';
+        title = wonByYou ? 'KNOCK WON' : 'HOUSE KNOCK';
       }
+      ptsHtml = '<span class="out-pts tnum ' + (wonByYou ? 'you' : 'house') + '">+' + r.points + '</span>';
+      chips.push('<span class="ochip tnum">You ' + r.dw[YOU] + ' DW</span>');
+      chips.push('<span class="ochip tnum">House ' + r.dw[HOUSE] + ' DW</span>');
+      if (r.type === 'gin') chips.push('<span class="ochip tnum">+25 Gin</span>');
+      if (r.type === 'undercut') chips.push('<span class="ochip tnum">+25 Undercut</span>');
+      if (r.laid && r.laid.length) chips.push('<span class="ochip">Laid ' + r.laid.map(nm).join(' ') + '</span>');
     }
-    if (r.knocker === YOU && r.best < r.dw[YOU]) d += ' Your best layout left ' + r.best + '.';
-    if (G.done) d += ' ' + (G.score[YOU] >= (G.targetScore || 100) ? 'You take the match.' : 'The House takes the match.');
-    let coachLine = '';
     if (coachLoading) {
-      coachLine = '<span class="coach-note">Apex Coach is auditing your hand…</span>';
+      chips.push('<span class="ochip">Auditing…</span>');
     } else if (G.lastReport) {
       const rep = G.lastReport;
       const errs = rep.blunders + rep.mistakes + rep.inaccuracies;
-      coachLine = '<span class="coach-note">Accuracy ' + rep.accuracyPct.toFixed(0) + '% · '
-        + (errs ? (errs + ' mistake' + (errs === 1 ? '' : 's') + ' (-' + rep.totalPtsLoss.toFixed(1) + ' EV pts) — ' + esc(rep.topLeak)) : 'Flawless hand — zero mistakes!')
-        + '</span>';
+      const lbl = errs
+        ? (rep.accuracyPct.toFixed(0) + '% · ' + errs + ' mistake' + (errs === 1 ? '' : 's'))
+        : (rep.accuracyPct.toFixed(0) + '% · Clean');
+      chips.push('<button type="button" class="ochip coach-btn tnum' + (errs ? '' : ' clean') + '" data-open-coach="1">' + lbl + '</button>');
     }
-    return '<b>' + h + '</b><span>' + d + '</span>' + coachLine;
+    return '<div class="outcome lg ' + cls + '"><div class="out-head"><span class="out-title">' + title + '</span>' + ptsHtml + '</div><div class="out-chips">' + chips.join('') + '</div></div>';
   }
 
-  function prompt() {
-    const st = G.st, top = st.pile[st.pile.length - 1];
-    if (G.dealt < 21) return '';
-    if (st.turn === HOUSE) return G.msg ? '' : 'The House is thinking…';
-    if (st.phase === 'first') return 'Take the ' + nm(top) + ' or pass.';
-    if (st.phase === 'forced') return 'Draw from the stock.';
-    if (st.phase === 'draw') return 'Draw from the stock or take the ' + nm(top) + '.';
-    return G.sel < 0 ? 'Choose a card to throw.' : 'Tap the ' + nm(G.sel) + ' again to throw it.';
+  function statusCue() {
+    const st = G.st, top = st.pile.length ? st.pile[st.pile.length - 1] : -1;
+    if (G.dealt < 21) return null;
+    if (st.turn === HOUSE) return { text: G.msg || 'House thinking', thinking: !G.msg };
+    if (G.msg) return { text: G.msg, thinking: false };
+    if (st.phase === 'first' && top >= 0) return { text: 'Upcard ' + nm(top) + ' · Take or Pass', thinking: false };
+    if (st.phase === 'forced') return { text: 'Draw', thinking: false };
+    if (st.phase === 'draw') return { text: top >= 0 ? ('Draw · or take ' + nm(top)) : 'Draw', thinking: false };
+    return { text: G.sel < 0 ? 'Select discard' : 'Tap again to throw', thinking: false };
   }
 
   function render(snap) {
@@ -1721,81 +2807,108 @@ dialog.coach[open]{display:flex}
 
     const pile = st.pile.filter(c => !pending.has(c));
     const open = peek && pile.length > 1;
-
     const target = G.targetScore || 100;
     const knockLim = typeof st.knockLimit === 'number' ? st.knockLimit : 10;
+
     $('zStock').classList.toggle('live', canStock);
     $('zDiscard').classList.toggle('live', canTake || (canThrow && G.sel >= 0));
-    $('sYou').textContent = G.score[YOU];
-    $('sHouse').textContent = G.score[HOUSE];
+    if (!scoreAnimId[YOU]) { shownScore[YOU] = G.score[YOU]; $('sYou').textContent = G.score[YOU]; }
+    if (!scoreAnimId[HOUSE]) { shownScore[HOUSE] = G.score[HOUSE]; $('sHouse').textContent = G.score[HOUSE]; }
     $('tYou').style.width = Math.min(100, (G.score[YOU] / target) * 100) + '%';
     $('tHouse').style.width = Math.min(100, (G.score[HOUSE] / target) * 100) + '%';
-    $('capStock').textContent = over || G.dealt < 21 ? '' : st.stock.length + ' left';
-    $('capPile').textContent = over || pile.length < 2 ? '' : open ? 'Stack them' : pile.length + ' thrown';
+
+    const stYou = $('stYou'), stHouse = $('stHouse');
+    if (G.streak && G.streak[YOU] >= 2) { stYou.hidden = false; stYou.textContent = G.streak[YOU] + '×'; }
+    else stYou.hidden = true;
+    if (G.streak && G.streak[HOUSE] >= 2) { stHouse.hidden = false; stHouse.textContent = G.streak[HOUSE] + '×'; }
+    else stHouse.hidden = true;
+
+    const cs = $('capStock'), cp = $('capPile');
+    const stockTxt = over || G.dealt < 21 ? '' : st.stock.length + ' left';
+    cs.textContent = stockTxt;
+    cs.classList.toggle('empty', !stockTxt);
+    const pileTxt = over || pile.length < 2 ? '' : (open ? 'Stack' : pile.length + ' thrown');
+    cp.textContent = pileTxt;
+    cp.classList.toggle('empty', !pileTxt);
 
     const rulesBadge = $('rulesBadge');
     const isOk = G.rulesVariant === 'oklahoma' || knockLim < 10;
     if (isOk || target !== 100) {
       rulesBadge.hidden = false;
       const parts = [];
-      if (isOk) {
-        parts.push(G.dealt < 21 ? 'Oklahoma' : (knockLim === 0 ? 'Gin only' : 'Knock ≤ ' + knockLim));
-      }
+      if (isOk) parts.push(G.dealt < 21 ? 'Oklahoma' : (knockLim === 0 ? 'Gin only' : '≤ ' + knockLim));
       if (target !== 100) parts.push('To ' + target);
       rulesBadge.textContent = parts.join(' · ');
-      rulesBadge.classList.toggle('warn', isOk && G.dealt >= 21 && knockLim <= 4);
-      rulesBadge.title = isOk
-        ? ('Oklahoma Gin: opening upcard ' + nm(st.up) + (knockLim === 0 ? ' (Gin only)' : (' sets knock limit ≤ ' + knockLim)) + ' · Match to ' + target)
-        : ('Standard Gin · Match to ' + target);
     } else {
       rulesBadge.hidden = true;
-      rulesBadge.classList.remove('warn');
     }
 
-    // Top bar quick-access Mistakes link once any hand has been analyzed
     const topCoach = $('openCoachTop');
     const hasReports = (G.matchReports && G.matchReports.length > 0) || !!G.lastReport;
     topCoach.hidden = !hasReports;
     if (hasReports) {
       const nHands = (G.matchReports || []).length;
-      topCoach.textContent = nHands > 1 ? ('Leaks (' + nHands + ')') : 'Mistakes';
+      $('coachTopLabel').textContent = nHands > 1 ? ('Leaks · ' + nHands) : 'Mistakes';
     }
 
-    const hand = st.hands[YOU], say = $('say');
-    if (over) say.innerHTML = verdict();
-    else say.textContent = [G.msg, prompt()].filter(Boolean).join(' ');
+    /* Status / Outcome Stage */
+    const say = $('say');
+    let stageHtml = '';
+    if (over) {
+      stageHtml = outcomeMarkup();
+    } else {
+      const cue = statusCue();
+      if (cue) {
+        stageHtml = '<div class="status-pill lg">' + esc(cue.text) + '</div>';
+      }
+    }
+    if (say.innerHTML !== stageHtml) say.innerHTML = stageHtml;
 
-    let dw = '';
-    if (over) dw = st.result.type === 'void' ? '' : 'Deadwood ' + st.result.dw[YOU];
-    else if (G.dealt < 21) dw = '';
-    else if (hand.length === 10) dw = 'Deadwood ' + deadwoodNow(-1) + (G.manual ? ' as arranged' : '');
-    else if (G.sel >= 0) dw = 'Deadwood ' + deadwoodNow(G.sel) + ' without it';
-    $('dw').textContent = dw;
-    $('sortMode').textContent = G.manual ? 'Sort for me' : 'Arrange it myself';
+    /* Deadwood Pill (Live Preview + Knock/Gin readiness) */
+    const hand = st.hands[YOU], dwEl = $('dw');
+    let dwHtml = '', dwReady = false;
+    if (G.dealt === 21) {
+      if (over && st.result.type !== 'void') {
+        dwHtml = '<span>DW</span><strong>' + st.result.dw[YOU] + '</strong>';
+      } else if (!over) {
+        const val = hand.length === 11 && G.sel >= 0 ? deadwoodNow(G.sel) : deadwoodNow(-1);
+        const preview = hand.length === 11 && G.sel >= 0;
+        dwReady = val <= knockLim && (preview || hand.length === 10);
+        const tag = val === 0 ? '<span class="dw-tag">GIN</span>' : (val <= knockLim && preview ? '<span class="dw-tag">KNOCK</span>' : '');
+        dwHtml = '<span>' + (preview ? 'After throw' : 'Deadwood') + '</span><strong>' + val + '</strong>' + tag;
+      }
+    }
+    dwEl.classList.toggle('empty', !dwHtml);
+    dwEl.classList.toggle('ready', dwReady);
+    if (dwEl.innerHTML !== dwHtml) dwEl.innerHTML = dwHtml;
 
-    const btn = (act, text, cls) => '<button type="button" class="btn' + (cls ? ' ' + cls : '') + '" data-act="' + act + '">' + text + '</button>';
+    updateSortSeg();
+
+    /* Action Buttons (Liquid Glass) */
+    const btn = (act, text, cls) => '<button type="button" class="btn lg lg-interactive' + (cls ? ' ' + cls : '') + '" data-act="' + act + '">' + text + '</button>';
     let acts = '';
     if (over) {
       let reviewBtn = '';
-      if (coachLoading) reviewBtn = btn('review', 'Analyzing…', '');
+      if (coachLoading) reviewBtn = btn('review', 'Auditing…', '');
       else if (G.lastReport) {
         const rep = G.lastReport;
         const errs = rep.blunders + rep.mistakes + rep.inaccuracies;
         reviewBtn = errs
-          ? btn('review', 'Mistakes (' + errs + ') · ' + rep.accuracyPct.toFixed(0) + '%', 'warn')
-          : btn('review', 'Flawless · ' + rep.accuracyPct.toFixed(0) + '%', 'good');
+          ? btn('review', 'Mistakes · ' + errs, 'warn')
+          : btn('review', 'Clean · ' + rep.accuracyPct.toFixed(0) + '%', 'good');
       }
-      acts = reviewBtn + btn('next', G.done ? 'New match' : 'Deal', 'pri');
-    } else if (mine && st.phase === 'first') acts = btn('pass', 'Pass', 'pri');
-    else if (canThrow && G.sel >= 0) {
+      acts = reviewBtn + btn('next', G.done ? 'New Match' : 'Deal', 'pri');
+    } else if (mine && st.phase === 'first') {
+      acts = btn('pass', 'Pass', 'pri');
+    } else if (canThrow && G.sel >= 0) {
       const left = deadwoodNow(G.sel);
-      if (left === 0) acts = btn('discard', 'Throw ' + nm(G.sel)) + btn('knock', 'Gin', 'pri');
-      else if (left <= knockLim) acts = btn('knock', 'Knock with ' + left) + btn('discard', 'Throw ' + nm(G.sel), 'pri');
+      if (left === 0) acts = btn('discard', 'Throw') + btn('knock', 'Gin', 'gin');
+      else if (left <= knockLim) acts = btn('discard', 'Throw') + btn('knock', 'Knock · ' + left, 'gin');
       else acts = btn('discard', 'Throw ' + nm(G.sel), 'pri');
     }
     if ($('acts').innerHTML !== acts) $('acts').innerHTML = acts;
 
-
+    /* Card Geometry & Layout */
     if (snap) table.classList.add('snap');
     const T = table.getBoundingClientRect();
     cw = els[0].offsetWidth;
@@ -1808,30 +2921,72 @@ dialog.coach[open]{display:flex}
     const stack = st.stock.slice().reverse().concat(G.order.filter(c => pending.has(c)).reverse());
     stack.forEach((c, k) => {
       const lift = Math.min(k, 40);
-      put(c, { zone: 'stock', x: zs.cx - lift * 0.13, y: zs.cy - lift * 0.17, z: 10 + k, flat: k > 0 && k < stack.length - 2, live: canStock && k === stack.length - 1, label: 'Draw from the stock' });
+      put(c, { zone: 'stock', x: zs.cx - lift * 0.13, y: zs.cy - lift * 0.17, z: 10 + k, flat: k > 0 && k < stack.length - 2, live: canStock && k === stack.length - 1, label: 'Draw from stock' });
     });
 
-    const span = Math.min(cw * 0.46, (T.width - 36 - cw) / Math.max(1, pile.length - 1));
+    const span = Math.min(cw * 0.48, (T.width - 36 - cw) / Math.max(1, pile.length - 1));
     pile.forEach((c, k) => {
       const last = k === pile.length - 1;
       const o = open
         ? { x: T.width / 2 + (k - (pile.length - 1) / 2) * span, y: zd.cy, rot: 0, live: true, label: words(c) }
-        : { x: zd.cx + ((c * 7) % 5 - 2) * 1.1, y: zd.cy + ((c * 11) % 5 - 2) * 1.1, rot: last ? ((c * 13) % 5 - 2) * 1.2 : ((c * 13) % 9 - 4) * 1.6, live: last && (canTake || (canThrow && G.sel >= 0)), label: canTake ? 'Take the ' + words(c) : 'Throw the lifted card here' };
+        : { x: zd.cx + ((c * 7) % 5 - 2) * 1.1, y: zd.cy + ((c * 11) % 5 - 2) * 1.1, rot: last ? ((c * 13) % 5 - 2) * 1.1 : ((c * 13) % 9 - 4) * 1.5, live: last && (canTake || (canThrow && G.sel >= 0)), label: canTake ? 'Take ' + words(c) : 'Throw selected card' };
       put(c, Object.assign(o, { zone: 'pile', z: 100 + k, up: true, flat: !open && k > 0 && k < pile.length - 2 }));
     });
 
-    const handY = zh.y + zh.h - ch / 2;
+    const handY = zh.y + zh.h - ch / 2 - 8;
+    const youGroups = groupsOf(YOU);
+    const youSlots = fan(youGroups, zh, 1, T.width > 640 ? 0.68 : 0.56, T.width > 700 ? 10 : 6, 1, T.width > 640 ? 0.34 : 0.24);
     slots = [];
-    fan(groupsOf(YOU), zh, 1, 0.62, T.width > 700 ? 14 : 9, 1, 0.24).forEach((s, k) => {
+    const meldBounds = new Map();
+    youSlots.forEach((s, k) => {
       if (pending.has(s.c)) return;
       slots.push({ c: s.c, x: s.x });
       const sel = s.c === G.sel, held = !!drag && drag.moved && drag.c === s.c;
-      const rise = held ? ch * 0.24 : sel ? ch * 0.16 : (s.kind === 'laid' ? ch * 0.08 : 0) + (s.kind === 'meld' && !over ? ch * 0.06 : 0) - s.y;
-      put(s.c, { zone: 'you', x: held ? drag.x - T.left : s.x, y: handY - rise, rot: sel || held ? 0 : s.rot, z: held ? 3900 : 300 + k, up: true, sel, held, fresh: s.c === G.fresh && !over, live: canThrow, grab: G.manual && !over && G.dealt === 21, label: words(s.c) });
+      const rise = held ? ch * 0.22 : sel ? ch * 0.16 : (s.kind === 'laid' ? ch * 0.08 : 0) + (s.kind === 'meld' && !over ? ch * 0.055 : 0) - s.y;
+      const xPos = held ? drag.x - T.left : s.x;
+      put(s.c, {
+        zone: 'you',
+        x: xPos,
+        y: handY - rise,
+        rot: sel || held ? 0 : s.rot,
+        z: held ? 3900 : 300 + k,
+        up: true,
+        sel,
+        held,
+        fresh: s.c === G.fresh && !over && G.sel < 0,
+        live: canThrow,
+        grab: !over && !peek && G.dealt === 21,
+        label: words(s.c)
+      });
+      if (s.kind === 'meld' && !over && !held) {
+        const b = meldBounds.get(s.gi) || { min: Infinity, max: -Infinity };
+        b.min = Math.min(b.min, xPos - cw * 0.32);
+        b.max = Math.max(b.max, xPos + cw * 0.32);
+        meldBounds.set(s.gi, b);
+      }
     });
-    fan(groupsOf(HOUSE), zo, 0.6, over ? 0.7 : 0.36, over ? 0 : 8, over ? 0 : -1, over ? 0.5 : 0.2).forEach((s, k) => {
+
+    /* Render Clean Crystal Meld Rails Beneath Grouped Melds (guaranteed non-overlapping) */
+    const railList = Array.from(meldBounds.values()).sort((a, b) => a.min - b.min);
+    for (let i = 1; i < railList.length; i++) {
+      const prev = railList[i - 1], cur = railList[i];
+      if (prev.max + 10 > cur.min) {
+        const mid = (prev.max + cur.min) / 2;
+        prev.max = mid - 5;
+        cur.min = mid + 5;
+      }
+    }
+    let railsHtml = '';
+    const railTop = (zh.y + zh.h + 7).toFixed(1);
+    for (const b of railList) {
+      const w = Math.max(20, b.max - b.min);
+      railsHtml += '<div class="meld-rail" style="left:' + b.min.toFixed(1) + 'px;top:' + railTop + 'px;width:' + w.toFixed(1) + 'px"></div>';
+    }
+    if (railsLayer.innerHTML !== railsHtml) railsLayer.innerHTML = railsHtml;
+
+    fan(groupsOf(HOUSE), zo, 0.58, over ? 0.68 : 0.34, over ? 0 : 7, over ? 0 : -1, over ? 0.48 : 0.18).forEach((s, k) => {
       if (pending.has(s.c)) return;
-      put(s.c, { zone: 'house', x: s.x, y: zo.cy + s.y + (s.kind === 'laid' ? ch * 0.06 : 0), rot: s.rot, scale: 0.6, z: 200 + k, up: over || s.kind === 'held' });
+      put(s.c, { zone: 'house', x: s.x, y: zo.cy + s.y + (s.kind === 'laid' ? ch * 0.06 : 0), rot: s.rot, scale: 0.58, z: 200 + k, up: over || s.kind === 'held' });
     });
 
     if (snap) {
@@ -1840,6 +2995,7 @@ dialog.coach[open]{display:flex}
     }
   }
 
+  /* ---- Interactions: Tap, Always-On Drag Reorder, Keyboard, Controls ---- */
   layer.addEventListener('click', e => {
     const el = e.target.closest('.card');
     if (el && !skipClick) tap(el.card);
@@ -1852,10 +3008,13 @@ dialog.coach[open]{display:flex}
       tap(el.card);
     } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && el.classList.contains('grab')) {
       e.preventDefault();
-      const arr = mineOrder(), from = arr.indexOf(el.card), to = from + (e.key === 'ArrowLeft' ? -1 : 1);
+      const arr = syncHandOrder();
+      const from = arr.indexOf(el.card), to = from + (e.key === 'ArrowLeft' ? -1 : 1);
       if (to < 0 || to >= arr.length) return;
+      G.customOrder = true;
       arr.splice(from, 1);
       arr.splice(to, 0, el.card);
+      sfx('tap');
       save();
       render();
     }
@@ -1868,13 +3027,19 @@ dialog.coach[open]{display:flex}
   });
   layer.addEventListener('pointermove', e => {
     if (!drag || e.pointerId !== drag.id) return;
-    if (!drag.moved && Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < 8) return;
-    drag.moved = true;
+    if (!drag.moved && Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < 7) return;
+    if (!drag.moved) {
+      // Snapshot current visual order before switching to custom drag order
+      G.arr = slots.map(s => s.c);
+      G.customOrder = true;
+      drag.moved = true;
+    }
     drag.x = e.clientX;
-    const px = e.clientX - table.getBoundingClientRect().left, arr = mineOrder(), from = arr.indexOf(drag.c);
+    const px = e.clientX - table.getBoundingClientRect().left;
+    const arr = G.arr, from = arr.indexOf(drag.c);
     let to = 0;
     for (const s of slots) if (s.c !== drag.c && s.x < px) to++;
-    if (to !== from) {
+    if (from >= 0 && to !== from) {
       arr.splice(from, 1);
       arr.splice(to, 0, drag.c);
     }
@@ -1885,23 +3050,30 @@ dialog.coach[open]{display:flex}
     const moved = drag.moved;
     drag = null;
     if (!moved) return;
-    // The click that follows a drag must not also lift or throw the card.
     skipClick = true;
     setTimeout(() => { skipClick = false; }, 60);
+    sfx('tap');
     save();
     render();
   };
   layer.addEventListener('pointerup', drop);
   layer.addEventListener('pointercancel', drop);
-  $('sortMode').addEventListener('click', () => {
-    if (!G.manual && G.st.phase !== 'over') {
-      const a = Gin.analyze(G.st.hands[YOU]);
-      G.arr = [].concat(...a.melds, a.dead);
-    }
-    G.manual = !G.manual;
+
+  $('sortSeg').addEventListener('click', e => {
+    const b = e.target.closest('[data-sort]');
+    if (!b || !G) return;
+    G.sortMode = b.dataset.sort;
+    G.customOrder = false;
+    G.arr = sortCards(G.st.hands[YOU], G.sortMode);
+    sfx('tap');
     save();
     render();
   });
+
+  $('say').addEventListener('click', e => {
+    if (e.target.closest('[data-open-coach]')) openCoach('hand');
+  });
+
   $('acts').addEventListener('click', e => {
     const b = e.target.closest('[data-act]');
     if (!b) return;
@@ -1911,26 +3083,23 @@ dialog.coach[open]{display:flex}
     if (act === 'next') G.done ? newMatch() : newHand();
     else if (st.phase === 'over' || st.turn !== YOU) return;
     else if (act === 'pass') you({ t: 'pass' });
-    else {
-      const a = { t: 'disc', c: G.sel, knock: act === 'knock' };
-      if (a.knock && G.manual) a.melds = Gin.arrange(mineOrder().filter(c => c !== G.sel)).melds;
-      you(a);
-    }
+    else you({ t: 'disc', c: G.sel, knock: act === 'knock' });
+  });
+
+  $('soundToggle').addEventListener('click', () => {
+    soundOn = !soundOn;
+    try { localStorage.setItem(SND_KEY, soundOn ? '1' : '0'); } catch (e) {}
+    syncSoundUi();
+    if (soundOn) sfx('tap');
   });
   $('openCoachTop').addEventListener('click', () => openCoach(G && G.lastReport ? 'hand' : 'match'));
   $('closeCoach').addEventListener('click', () => $('coachDialog').close());
   $('coachDialog').addEventListener('click', e => {
+    if (e.target === $('coachDialog')) return $('coachDialog').close();
     const tab = e.target.closest('[data-ctab]');
-    if (tab) {
-      coachTab = tab.dataset.ctab;
-      renderCoachDialog();
-      return;
-    }
+    if (tab) { coachTab = tab.dataset.ctab; renderCoachDialog(); return; }
     const flt = e.target.closest('[data-cfilter]');
-    if (flt) {
-      coachFilter = flt.dataset.cfilter;
-      renderCoachDialog();
-    }
+    if (flt) { coachFilter = flt.dataset.cfilter; renderCoachDialog(); }
   });
   $('engineMode').addEventListener('change', e => {
     if (!G) return;
@@ -1943,10 +3112,9 @@ dialog.coach[open]{display:flex}
     G.rulesVariant = e.target.value === 'oklahoma' ? 'oklahoma' : 'standard';
     if (G.st && G.st.phase === 'first' && (!G.st.log || G.st.log.length === 0)) {
       G.st.knockLimit = G.rulesVariant === 'oklahoma' ? Gin.oklahomaLimit(G.st.up) : 10;
-      const dealtBy = G.dealer === HOUSE ? 'The House dealt.' : 'You dealt.';
       G.msg = G.rulesVariant === 'oklahoma'
-        ? (dealtBy + (G.st.knockLimit === 0 ? ' Ace upcard — Gin only.' : ' Upcard ' + nm(G.st.up) + ' — knock with ' + G.st.knockLimit + ' or less.'))
-        : dealtBy;
+        ? (G.st.knockLimit === 0 ? 'Ace upcard · Gin only' : ('Upcard ' + nm(G.st.up) + ' · Knock ≤ ' + G.st.knockLimit))
+        : '';
     }
     save();
     updateEngineUi();
@@ -1963,23 +3131,29 @@ dialog.coach[open]{display:flex}
   });
   $('capPile').addEventListener('click', () => {
     peek = !peek;
+    sfx('tap');
     render();
   });
-  $('openRules').addEventListener('click', () => { updateEngineUi(); $('rules').showModal(); });
+  const openSettings = () => { updateEngineUi(); $('rules').showModal(); };
+  $('openRules').addEventListener('click', openSettings);
+  $('engineBadge').addEventListener('click', openSettings);
   $('closeRules').addEventListener('click', () => $('rules').close());
+  $('closeRulesX').addEventListener('click', () => $('rules').close());
+  $('rules').addEventListener('click', e => { if (e.target === $('rules')) $('rules').close(); });
   $('reset').addEventListener('click', e => {
     const b = e.currentTarget;
     if (!b.dataset.armed) {
       b.dataset.armed = '1';
-      b.textContent = 'Tap again to wipe the score';
-      setTimeout(() => { delete b.dataset.armed; b.textContent = 'Start a new match'; }, 4000);
+      b.textContent = 'Confirm Reset';
+      setTimeout(() => { delete b.dataset.armed; b.textContent = 'New Match'; }, 3500);
       return;
     }
     delete b.dataset.armed;
-    b.textContent = 'Start a new match';
+    b.textContent = 'New Match';
     $('rules').close();
     newMatch();
   });
+
   addEventListener('resize', () => { if (G) render(true); });
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { if (G) render(true); });
 
@@ -1987,15 +3161,24 @@ dialog.coach[open]{display:flex}
     const g = data && data.st ? data : load();
     if (!g) return newMatch();
     G = g;
+    const legacySave = !G.sortMode;
     G.order = G.order || [];
-    G.manual = G.manual !== false;
     G.dealt = 21;
     G.sel = -1;
-    ensureCoachState();
+    ensureState();
+    if (legacySave) {
+      G.msg = '';
+      G.customOrder = false;
+      G.arr = sortCards(G.st.hands[YOU], G.sortMode);
+    }
+    setScoreDisplay(YOU, G.score[YOU], false);
+    setScoreDisplay(HOUSE, G.score[HOUSE], false);
     updateEngineUi();
     tally();
     render(true);
     if (G.st.phase !== 'over' && G.st.turn === HOUSE) houseTurn();
+    // Resumed table: flip in any face that was still arriving on first paint.
+    facesReady(G.st.hands[YOU].concat(G.st.pile), 350).then(queueRender);
   }
   const hot = window.claude && window.claude.hot;
   if (hot && hot.snapshot) hot.snapshot(() => G);
