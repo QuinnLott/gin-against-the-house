@@ -530,80 +530,65 @@ fn analyze_one_turn(
     }
 }
 
-/// Analyzes every human decision in a completed hand concurrently across CPU cores (or sequentially on WASM).
-pub fn analyze_hand(
-    records: &[DecisionRecord],
+/// Analyzes a shard of `(orig_idx, DecisionRecord)` pairs at `worlds` worlds/decision for parallel WASM Coach.
+pub fn analyze_decision_shard(
+    items: &[(usize, DecisionRecord)],
     profile: &MatchOpponentProfile,
-) -> HandReport {
-    #[cfg(not(target_arch = "wasm32"))]
-    let t0 = Instant::now();
-    #[cfg(not(target_arch = "wasm32"))]
-    let cfg = SearchConfig::coach_single_turn();
-    #[cfg(target_arch = "wasm32")]
-    let cfg = SearchConfig::coach_wasm();
+    worlds: usize,
+) -> (Vec<(usize, MoveReview)>, Vec<MoveReview>) {
+    let mut cfg = SearchConfig::coach_wasm();
+    if worlds > 0 {
+        cfg.stage2_worlds = worlds.clamp(240, 4000);
+    }
     let weights = cfg.weights;
-
-    // Filter out trivial forced stock draws (only 1 legal action)
-    let nontrivial: Vec<(usize, &DecisionRecord)> = records
-        .iter()
-        .enumerate()
-        .filter(|(_, r)| r.view.phase != Phase::Forced && r.view.phase != Phase::Over)
-        .collect();
-
-    let cfg_ref = &cfg;
-    let weights_ref = &weights;
-    #[cfg(not(target_arch = "wasm32"))]
-    let mut reviews: Vec<MoveReview> = thread::scope(|s| {
-        let mut handles = Vec::with_capacity(nontrivial.len());
-        for (idx, rec) in &nontrivial {
-            let rec = *rec;
-            let idx = *idx;
-            handles.push(s.spawn(move || analyze_one_turn(idx, rec, profile, cfg_ref, weights_ref)));
+    let mut reviews = Vec::with_capacity(items.len());
+    let mut layout_reviews = Vec::new();
+    for (orig_idx, rec) in items {
+        if rec.view.phase != Phase::Forced && rec.view.phase != Phase::Over {
+            reviews.push((*orig_idx, analyze_one_turn(*orig_idx, rec, profile, &cfg, &weights)));
         }
-        handles.into_iter().map(|h| h.join().expect("coach thread")).collect()
-    });
-    #[cfg(target_arch = "wasm32")]
-    let mut reviews: Vec<MoveReview> = nontrivial
-        .iter()
-        .map(|&(idx, rec)| analyze_one_turn(idx, rec, profile, cfg_ref, weights_ref))
-        .collect();
-
-    // Also detect manual-layout mistakes on knock!
-    for rec in records {
         if let (Some(laid), Some(best)) = (rec.manual_laid_dw, rec.manual_best_dw) {
             if laid > best {
-                let diff = laid - best;
-                reviews.push(MoveReview {
-                    turn_num: rec.turn_num,
-                    phase: "layout".to_string(),
-                    hand: rec.view.hand.clone(),
-                    top_pile: rec.view.top_pile(),
-                    stock_left: rec.view.stock_count,
-                    chosen: rec.chosen,
-                    best: rec.chosen,
-                    chosen_label: format!("Manual meld layout ({} dw)", laid),
-                    best_label: format!("Optimal meld grouping ({} dw)", best),
-                    chosen_win_pct: 0.0,
-                    best_win_pct: 0.0,
-                    win_loss_pct: (diff as f64 * 1.1).min(25.0),
-                    chosen_ev_pts: -(diff as f64),
-                    best_ev_pts: 0.0,
-                    pts_loss: diff as f64,
-                    severity: if diff >= 5 { "blunder" } else { "mistake" }.to_string(),
-                    category: "manual_layout".to_string(),
-                    title: format!("Missed {} points in manual meld arrangement", diff),
-                    explanation: format!(
-                        "Your arranged melds left {} deadwood, but grouping your optimal melds side by side would have left only {} deadwood (costing at least {} points).",
-                        laid, best, diff
-                    ),
-                    opp_est_dw: 0.0,
-                    undercut_risk_pct: None,
-                    top_alternatives: vec![],
-                });
+                layout_reviews.push(make_layout_review(rec, laid, best));
             }
         }
     }
+    (reviews, layout_reviews)
+}
 
+fn make_layout_review(rec: &DecisionRecord, laid: u8, best: u8) -> MoveReview {
+    let diff = laid - best;
+    MoveReview {
+        turn_num: rec.turn_num,
+        phase: "layout".to_string(),
+        hand: rec.view.hand.clone(),
+        top_pile: rec.view.top_pile(),
+        stock_left: rec.view.stock_count,
+        chosen: rec.chosen,
+        best: rec.chosen,
+        chosen_label: format!("Manual meld layout ({} dw)", laid),
+        best_label: format!("Optimal meld grouping ({} dw)", best),
+        chosen_win_pct: 0.0,
+        best_win_pct: 0.0,
+        win_loss_pct: (diff as f64 * 1.1).min(25.0),
+        chosen_ev_pts: -(diff as f64),
+        best_ev_pts: 0.0,
+        pts_loss: diff as f64,
+        severity: if diff >= 5 { "blunder" } else { "mistake" }.to_string(),
+        category: "manual_layout".to_string(),
+        title: format!("Missed {} points in manual meld arrangement", diff),
+        explanation: format!(
+            "Your arranged melds left {} deadwood, but grouping your optimal melds side by side would have left only {} deadwood (costing at least {} points).",
+            laid, best, diff
+        ),
+        opp_est_dw: 0.0,
+        undercut_risk_pct: None,
+        top_alternatives: vec![],
+    }
+}
+
+/// Summarizes an ordered list of `MoveReview`s into a complete `HandReport`.
+pub fn summarize_hand_reviews(reviews: Vec<MoveReview>, elapsed_ms: u64) -> HandReport {
     let mut blunders = 0usize;
     let mut mistakes = 0usize;
     let mut inaccuracies = 0usize;
@@ -662,11 +647,6 @@ pub fn analyze_hand(
         )
     };
 
-    #[cfg(not(target_arch = "wasm32"))]
-    let elapsed_ms = t0.elapsed().as_millis() as u64;
-    #[cfg(target_arch = "wasm32")]
-    let elapsed_ms = 0u64;
-
     HandReport {
         accuracy_pct,
         total_win_loss_pct: (total_win_loss_pct * 10.0).round() / 10.0,
@@ -683,7 +663,60 @@ pub fn analyze_hand(
     }
 }
 
-fn humanize_category(cat: &str) -> &'static str {
+/// Analyzes every human decision in a completed hand concurrently across CPU cores (or sequentially on WASM).
+pub fn analyze_hand(
+    records: &[DecisionRecord],
+    profile: &MatchOpponentProfile,
+) -> HandReport {
+    #[cfg(not(target_arch = "wasm32"))]
+    let t0 = Instant::now();
+    #[cfg(not(target_arch = "wasm32"))]
+    let cfg = SearchConfig::coach_single_turn();
+    #[cfg(target_arch = "wasm32")]
+    let cfg = SearchConfig::coach_wasm();
+    let weights = cfg.weights;
+
+    let nontrivial: Vec<(usize, &DecisionRecord)> = records
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.view.phase != Phase::Forced && r.view.phase != Phase::Over)
+        .collect();
+
+    let cfg_ref = &cfg;
+    let weights_ref = &weights;
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut reviews: Vec<MoveReview> = thread::scope(|s| {
+        let mut handles = Vec::with_capacity(nontrivial.len());
+        for (idx, rec) in &nontrivial {
+            let rec = *rec;
+            let idx = *idx;
+            handles.push(s.spawn(move || analyze_one_turn(idx, rec, profile, cfg_ref, weights_ref)));
+        }
+        handles.into_iter().map(|h| h.join().expect("coach thread")).collect()
+    });
+    #[cfg(target_arch = "wasm32")]
+    let mut reviews: Vec<MoveReview> = nontrivial
+        .iter()
+        .map(|&(idx, rec)| analyze_one_turn(idx, rec, profile, cfg_ref, weights_ref))
+        .collect();
+
+    for rec in records {
+        if let (Some(laid), Some(best)) = (rec.manual_laid_dw, rec.manual_best_dw) {
+            if laid > best {
+                reviews.push(make_layout_review(rec, laid, best));
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    let elapsed_ms = t0.elapsed().as_millis() as u64;
+    #[cfg(target_arch = "wasm32")]
+    let elapsed_ms = 0u64;
+
+    summarize_hand_reviews(reviews, elapsed_ms)
+}
+
+pub(crate) fn humanize_category(cat: &str) -> &'static str {
     match cat {
         "missed_gin" => "Missed Gin",
         "missed_knock" => "Missed Knock Timing",
