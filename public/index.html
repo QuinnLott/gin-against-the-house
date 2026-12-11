@@ -1737,6 +1737,7 @@ dialog.coach{width:min(calc(100vw - 32px),720px);max-width:720px}
 })(typeof self !== 'undefined' ? self : this);
 
 </script>
+<script src="./wasm-pool.js"></script>
 <script>
 (function () {
   'use strict';
@@ -1948,7 +1949,7 @@ dialog.coach{width:min(calc(100vw - 32px),720px);max-width:720px}
   let worker = null, waiting = null, asked = null, fallback = null;
   let serverOnline = false, wasmOnline = false, wasmLoading = false, wasmPct = 0, wasmFailed = false;
   let serverCores = 0, serverNeural = false, serverModels = 0, serverParams = 0, lastEngineMeta = null;
-  let wasmWorker = null, wasmReqId = 1, wasmPending = new Map(), wasmReadyResolve = null;
+  let wasmWorker = null, wasmPool = null, wasmReqId = 1, wasmPending = new Map(), wasmReadyResolve = null;
   let wasmReadyPromise = new Promise(r => { wasmReadyResolve = r; });
   let coachLoading = false, coachTab = 'hand', coachFilter = 'mistakes';
   const local = () => fallback || (fallback = Gin.makeBot());
@@ -1966,7 +1967,7 @@ dialog.coach{width:min(calc(100vw - 32px),720px);max-width:720px}
   }
 
   function startWasmWorker() {
-    if (wasmWorker || wasmFailed) return;
+    if (wasmPool || wasmWorker || wasmFailed) return;
     if (typeof WebAssembly === 'undefined' || typeof Worker === 'undefined') {
       wasmFailed = true;
       wasmReadyResolve(false);
@@ -1976,6 +1977,33 @@ dialog.coach{width:min(calc(100vw - 32px),720px);max-width:720px}
     wasmLoading = true;
     wasmPct = 2;
     updateEngineUi();
+    if (typeof window.GinWasmPool === 'function') {
+      wasmPool = new window.GinWasmPool({ maxWorkers: 8 });
+      wasmPool.init(msg => {
+        wasmPct = msg.pct || wasmPct;
+        updateEngineUi();
+      }).then(info => {
+        wasmLoading = false;
+        wasmOnline = true;
+        serverCores = info.cores || 1;
+        serverNeural = !!(info.neuralBelief && info.neuralValue);
+        serverModels = Math.max(info.beliefModels || 0, info.valueModels || 0);
+        serverParams = info.totalParams || 0;
+        wasmReadyResolve(true);
+        updateEngineUi();
+        if (G && G.st && G.st.phase === 'over' && !G.lastReport && G.decisions && G.decisions.length) {
+          requestHandAnalysis();
+        }
+      }).catch(() => {
+        wasmPool = null;
+        wasmLoading = false;
+        wasmFailed = true;
+        wasmOnline = false;
+        wasmReadyResolve(false);
+        updateEngineUi();
+      });
+      return;
+    }
     try {
       wasmWorker = new Worker('./wasm-worker.js');
       wasmWorker.onmessage = e => {
@@ -2028,6 +2056,11 @@ dialog.coach{width:min(calc(100vw - 32px),720px);max-width:720px}
   }
 
   function callWasm(type, payload) {
+    if (wasmPool && wasmOnline) {
+      if (type === 'move') return wasmPool.move(payload);
+      if (type === 'analyze') return wasmPool.analyze(payload);
+      return Promise.reject(new Error('Unknown WASM request type: ' + type));
+    }
     return new Promise((resolve, reject) => {
       if (!wasmWorker || !wasmOnline) return reject(new Error('WASM offline'));
       const id = wasmReqId++;
@@ -2064,7 +2097,7 @@ dialog.coach{width:min(calc(100vw - 32px),720px);max-width:720px}
       dot.classList.add('live');
       txt.textContent = mode === 'apex' ? ('Apex · ' + serverCores + 'c') : 'Original';
       let line = serverNeural
-        ? ('Tier 4 Neural Rust server · ' + serverCores + ' threads · ' + (serverParams / 1e6).toFixed(2) + 'M params')
+        ? ('Tier 4.5 Neural Rust server · ' + serverCores + ' threads · ' + (serverParams / 1e6).toFixed(2) + 'M params')
         : ('Native Rust server · ' + serverCores + ' threads');
       if (lastEngineMeta) {
         line += ' · ' + (lastEngineMeta.worlds || 0).toLocaleString() + ' worlds (' + (lastEngineMeta.elapsedMs || 0) + ' ms)';
@@ -2072,9 +2105,10 @@ dialog.coach{width:min(calc(100vw - 32px),720px);max-width:720px}
       tel.textContent = line;
     } else if (wasmOnline) {
       dot.classList.add('live');
-      txt.textContent = mode === 'apex' ? 'Apex WASM' : 'Original';
+      const wCores = serverCores > 1 ? (' · ' + serverCores + 'w') : '';
+      txt.textContent = mode === 'apex' ? ('Apex WASM' + wCores) : 'Original';
       let line = serverNeural
-        ? ('Tier 4 Neural WASM · ' + (serverParams / 1e6).toFixed(2) + 'M params · client-side')
+        ? ('Tier 4.5 Neural WASM · ' + (serverCores || 1) + ' worker' + ((serverCores || 1) > 1 ? 's' : '') + ' · ' + (serverParams / 1e6).toFixed(2) + 'M params')
         : 'Apex Rust WASM · client-side';
       if (lastEngineMeta) {
         line += ' · ' + (lastEngineMeta.worlds || 0).toLocaleString() + ' worlds (' + (lastEngineMeta.elapsedMs || 0) + ' ms)';
@@ -2083,7 +2117,7 @@ dialog.coach{width:min(calc(100vw - 32px),720px);max-width:720px}
     } else if (wasmLoading) {
       dot.classList.add('load');
       txt.textContent = 'AI ' + wasmPct + '%';
-      tel.textContent = 'Loading Tier 4 WASM (' + wasmPct + '%)…';
+      tel.textContent = 'Loading Tier 4.5 WASM (' + wasmPct + '%)…';
     } else {
       txt.textContent = 'Local JS';
       tel.textContent = 'Built-in browser JS engine.';

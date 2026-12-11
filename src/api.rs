@@ -3,11 +3,13 @@
 
 use crate::belief::MatchOpponentProfile;
 use crate::cards::{hand_to_mask, Rng};
-use crate::coach::{analyze_hand, DecisionRecord, HandReport};
+use crate::coach::{
+    analyze_decision_shard, analyze_hand, humanize_category, DecisionRecord, HandReport, MoveReview,
+};
 use crate::game::{Action, LogEntry, LogKind, Phase, PlayerView};
 use crate::json::Json;
 use crate::legacy_bot::original_house_move;
-use crate::search::{search_best_move, SearchConfig};
+use crate::search::{search_best_move, SearchConfig, SearchResult};
 
 pub fn parse_action(j: &Json) -> Result<Action, String> {
     let t = j.get("t").and_then(|v| v.as_str()).ok_or("missing action.t")?;
@@ -130,51 +132,49 @@ pub fn parse_profile(j: Option<&Json>) -> MatchOpponentProfile {
     p
 }
 
-pub fn report_to_json(r: &HandReport) -> Json {
-    let moves_json: Vec<Json> = r
-        .moves
+pub fn move_review_to_json(m: &MoveReview) -> Json {
+    let alts: Vec<Json> = m
+        .top_alternatives
         .iter()
-        .map(|m| {
-            let alts: Vec<Json> = m
-                .top_alternatives
-                .iter()
-                .map(|(lbl, wp, pts)| {
-                    Json::obj(vec![
-                        ("label", Json::Str(lbl.clone())),
-                        ("winPct", Json::Num(*wp)),
-                        ("evPts", Json::Num(*pts)),
-                    ])
-                })
-                .collect();
-            let hand_json: Vec<Json> = m.hand.iter().map(|&c| Json::Num(c as f64)).collect();
-            let uc_json = match m.undercut_risk_pct {
-                Some(v) => Json::Num(v),
-                None => Json::Null,
-            };
+        .map(|(lbl, wp, pts)| {
             Json::obj(vec![
-                ("turn", Json::Num(m.turn_num as f64)),
-                ("phase", Json::Str(m.phase.clone())),
-                ("hand", Json::Arr(hand_json)),
-                ("topPile", Json::Num(m.top_pile as f64)),
-                ("stockLeft", Json::Num(m.stock_left as f64)),
-                ("chosenLabel", Json::Str(m.chosen_label.clone())),
-                ("bestLabel", Json::Str(m.best_label.clone())),
-                ("chosenWinPct", Json::Num(m.chosen_win_pct)),
-                ("bestWinPct", Json::Num(m.best_win_pct)),
-                ("winLossPct", Json::Num(m.win_loss_pct)),
-                ("chosenEvPts", Json::Num(m.chosen_ev_pts)),
-                ("bestEvPts", Json::Num(m.best_ev_pts)),
-                ("ptsLoss", Json::Num(m.pts_loss)),
-                ("severity", Json::Str(m.severity.clone())),
-                ("category", Json::Str(m.category.clone())),
-                ("title", Json::Str(m.title.clone())),
-                ("explanation", Json::Str(m.explanation.clone())),
-                ("oppEstDw", Json::Num(m.opp_est_dw)),
-                ("undercutRiskPct", uc_json),
-                ("alternatives", Json::Arr(alts)),
+                ("label", Json::Str(lbl.clone())),
+                ("winPct", Json::Num(*wp)),
+                ("evPts", Json::Num(*pts)),
             ])
         })
         .collect();
+    let hand_json: Vec<Json> = m.hand.iter().map(|&c| Json::Num(c as f64)).collect();
+    let uc_json = match m.undercut_risk_pct {
+        Some(v) => Json::Num(v),
+        None => Json::Null,
+    };
+    Json::obj(vec![
+        ("turn", Json::Num(m.turn_num as f64)),
+        ("phase", Json::Str(m.phase.clone())),
+        ("hand", Json::Arr(hand_json)),
+        ("topPile", Json::Num(m.top_pile as f64)),
+        ("stockLeft", Json::Num(m.stock_left as f64)),
+        ("chosenLabel", Json::Str(m.chosen_label.clone())),
+        ("bestLabel", Json::Str(m.best_label.clone())),
+        ("chosenWinPct", Json::Num(m.chosen_win_pct)),
+        ("bestWinPct", Json::Num(m.best_win_pct)),
+        ("winLossPct", Json::Num(m.win_loss_pct)),
+        ("chosenEvPts", Json::Num(m.chosen_ev_pts)),
+        ("bestEvPts", Json::Num(m.best_ev_pts)),
+        ("ptsLoss", Json::Num(m.pts_loss)),
+        ("severity", Json::Str(m.severity.clone())),
+        ("category", Json::Str(m.category.clone())),
+        ("title", Json::Str(m.title.clone())),
+        ("explanation", Json::Str(m.explanation.clone())),
+        ("oppEstDw", Json::Num(m.opp_est_dw)),
+        ("undercutRiskPct", uc_json),
+        ("alternatives", Json::Arr(alts)),
+    ])
+}
+
+pub fn report_to_json(r: &HandReport) -> Json {
+    let moves_json: Vec<Json> = r.moves.iter().map(move_review_to_json).collect();
 
     Json::obj(vec![
         ("accuracyPct", Json::Num(r.accuracy_pct)),
@@ -189,6 +189,47 @@ pub fn report_to_json(r: &HandReport) -> Json {
         ("headline", Json::Str(r.headline.clone())),
         ("elapsedMs", Json::Num(r.elapsed_ms as f64)),
         ("moves", Json::Arr(moves_json)),
+    ])
+}
+
+pub fn search_result_to_move_json(res: &SearchResult, cores: usize, is_wasm: bool) -> Json {
+    let top = res.candidates.first();
+    let win_pct = top.map(|c| (c.win_prob * 1000.0).round() / 10.0).unwrap_or(50.0);
+    let ev_pts = top.map(|c| (c.expected_pts * 10.0).round() / 10.0).unwrap_or(0.0);
+
+    let engine_label = if is_wasm {
+        if res.neural_active {
+            "Apex Tier-4.5 Endgame CFR+ + Two-Tower (WASM SIMD128)"
+        } else {
+            "Apex House (WASM)"
+        }
+    } else if res.neural_active {
+        "Apex Tier-4.5 Endgame CFR+ + Two-Tower Grandmaster"
+    } else {
+        "Apex House Grandmaster"
+    };
+
+    Json::obj(vec![
+        ("action", action_to_json(res.best_action)),
+        (
+            "meta",
+            Json::obj(vec![
+                ("engine", Json::Str(engine_label.to_string())),
+                ("worlds", Json::Num(res.total_worlds as f64)),
+                ("elapsedMs", Json::Num(res.elapsed_ms as f64)),
+                ("winProb", Json::Num(win_pct)),
+                ("expectedPts", Json::Num(ev_pts)),
+                ("oppEstDw", Json::Num((res.opp_est_dw * 10.0).round() / 10.0)),
+                (
+                    "oppKnockThreat",
+                    Json::Num((res.opp_knock_threat * 1000.0).round() / 10.0),
+                ),
+                ("neuralActive", Json::Bool(res.neural_active)),
+                ("endgameActive", Json::Bool(res.endgame_active)),
+                ("cfrEntropy", Json::Num((res.cfr_entropy * 100.0).round() / 100.0)),
+                ("cores", Json::Num(cores as f64)),
+            ]),
+        ),
     ])
 }
 
@@ -229,45 +270,167 @@ pub fn handle_move_json(body: &str, seed: u64, cores: usize, is_wasm: bool) -> R
         SearchConfig::grandmaster()
     };
     let res = search_best_move(&view, &profile, &cfg, seed);
-    let top = res.candidates.first();
-    let win_pct = top.map(|c| (c.win_prob * 1000.0).round() / 10.0).unwrap_or(50.0);
-    let ev_pts = top.map(|c| (c.expected_pts * 10.0).round() / 10.0).unwrap_or(0.0);
+    Ok(search_result_to_move_json(&res, cores, is_wasm).stringify())
+}
 
-    let engine_label = if is_wasm {
-        if res.neural_active {
-            "Apex Tier-4 Causal SeqBelief + Two-Tower (WASM SIMD128)"
-        } else {
-            "Apex House (WASM)"
+pub fn parse_move_request(body: &str) -> Result<(PlayerView, MatchOpponentProfile, String), String> {
+    let j = Json::parse(body)?;
+    let view_j = j.get("view").unwrap_or(&j);
+    let view = parse_view(view_j)?;
+    let profile = parse_profile(j.get("profile"));
+    let mode = j
+        .get("mode")
+        .and_then(|v| v.as_str())
+        .unwrap_or("apex")
+        .to_string();
+    Ok((view, profile, mode))
+}
+
+pub fn handle_analyze_shard_json(body: &str, worlds: usize) -> Result<String, String> {
+    let j = Json::parse(body)?;
+    let decs_arr = j
+        .get("decisions")
+        .and_then(|v| v.as_arr())
+        .ok_or("missing decisions array")?;
+    let idxs_arr = j.get("indices").and_then(|v| v.as_arr());
+    let profile = parse_profile(j.get("profile"));
+
+    let mut items = Vec::with_capacity(decs_arr.len());
+    for (pos, d) in decs_arr.iter().enumerate() {
+        let orig_idx = idxs_arr
+            .and_then(|a| a.get(pos))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(pos as i64) as usize;
+        let turn_num = d
+            .get("turn")
+            .and_then(|v| v.as_i64())
+            .unwrap_or((orig_idx + 1) as i64) as usize;
+        let view_j = d.get("view").ok_or("missing decision.view")?;
+        let view = parse_view(view_j)?;
+        let chosen_j = d.get("chosen").ok_or("missing decision.chosen")?;
+        let chosen = parse_action(chosen_j)?;
+        let manual_laid_dw = d
+            .get("manualLaidDw")
+            .and_then(|v| v.as_i64())
+            .map(|x| x as u8);
+        let manual_best_dw = d
+            .get("manualBestDw")
+            .and_then(|v| v.as_i64())
+            .map(|x| x as u8);
+        items.push((
+            orig_idx,
+            DecisionRecord {
+                turn_num,
+                view,
+                chosen,
+                manual_laid_dw,
+                manual_best_dw,
+            },
+        ));
+    }
+
+    let (reviews, layout_reviews) = analyze_decision_shard(&items, &profile, worlds);
+    let moves_json: Vec<Json> = reviews
+        .iter()
+        .map(|(orig_idx, m)| {
+            Json::obj(vec![
+                ("origIdx", Json::Num(*orig_idx as f64)),
+                ("review", move_review_to_json(m)),
+            ])
+        })
+        .collect();
+    let layout_json: Vec<Json> = layout_reviews.iter().map(move_review_to_json).collect();
+    Ok(Json::obj(vec![
+        ("moves", Json::Arr(moves_json)),
+        ("layoutMoves", Json::Arr(layout_json)),
+    ])
+    .stringify())
+}
+
+pub fn handle_merge_coach_reports_json(body: &str) -> Result<String, String> {
+    let j = Json::parse(body)?;
+    let moves_arr = j
+        .get("moves")
+        .and_then(|v| v.as_arr())
+        .ok_or("missing moves array")?;
+
+    let mut blunders = 0usize;
+    let mut mistakes = 0usize;
+    let mut inaccuracies = 0usize;
+    let mut optimal_moves = 0usize;
+    let mut total_win_loss_pct = 0.0f64;
+    let mut total_pts_loss = 0.0f64;
+    let mut cat_loss: std::collections::BTreeMap<String, f64> = std::collections::BTreeMap::new();
+
+    for m in moves_arr {
+        let wl = m.get("winLossPct").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let pl = m.get("ptsLoss").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let sev = m.get("severity").and_then(|v| v.as_str()).unwrap_or("best");
+        let cat = m.get("category").and_then(|v| v.as_str()).unwrap_or("optimal");
+        total_win_loss_pct += wl;
+        total_pts_loss += pl;
+        match sev {
+            "blunder" => blunders += 1,
+            "mistake" => mistakes += 1,
+            "inaccuracy" => inaccuracies += 1,
+            _ => optimal_moves += 1,
         }
-    } else if res.neural_active {
-        "Apex Tier-4 Causal SeqBelief + Two-Tower Grandmaster"
+        if matches!(sev, "blunder" | "mistake" | "inaccuracy") {
+            *cat_loss.entry(cat.to_string()).or_insert(0.0) += pl.max(wl);
+        }
+    }
+
+    let n = moves_arr.len().max(1) as f64;
+    let avg_loss = total_win_loss_pct / n;
+    let accuracy_pct =
+        ((100.0 * (-0.115 * avg_loss).exp()).clamp(0.0, 100.0) * 10.0).round() / 10.0;
+    let top_leak = cat_loss
+        .into_iter()
+        .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+        .map(|(k, _)| humanize_category(&k).to_string())
+        .unwrap_or_else(|| "None — spotless hand".to_string());
+
+    let total_errors = blunders + mistakes + inaccuracies;
+    let headline = if total_errors == 0 {
+        format!("Flawless hand ({:.0}% accuracy) — zero exploitable mistakes found.", accuracy_pct)
+    } else if blunders > 0 {
+        format!(
+            "{} blunder{}, {} mistake{} — gave up {:.1} expected points ({:.1}% match equity). Biggest leak: {}.",
+            blunders,
+            if blunders == 1 { "" } else { "s" },
+            mistakes,
+            if mistakes == 1 { "" } else { "s" },
+            total_pts_loss,
+            total_win_loss_pct,
+            top_leak
+        )
     } else {
-        "Apex House Grandmaster"
+        format!(
+            "{} mistake{}, {} inaccurac{} — {:.1} expected points left on the table. Biggest leak: {}.",
+            mistakes,
+            if mistakes == 1 { "" } else { "s" },
+            inaccuracies,
+            if inaccuracies == 1 { "y" } else { "ies" },
+            total_pts_loss,
+            top_leak
+        )
     };
 
-    let resp = Json::obj(vec![
-        ("action", action_to_json(res.best_action)),
-        (
-            "meta",
-            Json::obj(vec![
-                ("engine", Json::Str(engine_label.to_string())),
-                ("worlds", Json::Num(res.total_worlds as f64)),
-                ("elapsedMs", Json::Num(res.elapsed_ms as f64)),
-                ("winProb", Json::Num(win_pct)),
-                ("expectedPts", Json::Num(ev_pts)),
-                ("oppEstDw", Json::Num((res.opp_est_dw * 10.0).round() / 10.0)),
-                (
-                    "oppKnockThreat",
-                    Json::Num((res.opp_knock_threat * 1000.0).round() / 10.0),
-                ),
-                ("neuralActive", Json::Bool(res.neural_active)),
-                ("endgameActive", Json::Bool(res.endgame_active)),
-                ("cfrEntropy", Json::Num((res.cfr_entropy * 100.0).round() / 100.0)),
-                ("cores", Json::Num(cores as f64)),
-            ]),
-        ),
-    ]);
-    Ok(resp.stringify())
+    Ok(Json::obj(vec![
+        ("accuracyPct", Json::Num(accuracy_pct)),
+        ("totalWinLossPct", Json::Num((total_win_loss_pct * 10.0).round() / 10.0)),
+        ("totalPtsLoss", Json::Num((total_pts_loss * 10.0).round() / 10.0)),
+        ("decisionsAnalyzed", Json::Num(moves_arr.len() as f64)),
+        ("blunders", Json::Num(blunders as f64)),
+        ("mistakes", Json::Num(mistakes as f64)),
+        ("inaccuracies", Json::Num(inaccuracies as f64)),
+        ("optimalMoves", Json::Num(optimal_moves as f64)),
+        ("topLeak", Json::Str(top_leak)),
+        ("headline", Json::Str(headline)),
+        ("elapsedMs", Json::Num(0.0)),
+        ("moves", Json::Arr(moves_arr.to_vec())),
+    ])
+    .stringify())
 }
 
 pub fn handle_analyze_hand_json(body: &str) -> Result<String, String> {

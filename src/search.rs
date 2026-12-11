@@ -48,7 +48,7 @@ use crate::belief::{
 use crate::belief_net::{dw_to_bin, get_global_belief_ensemble, DW_BINS};
 use crate::cards::{analyze_mask, deadwood_mask, Rng};
 use crate::cfr::{solve_subgame_cfr, NUM_REGIMES};
-use crate::endgame::eval_endgame_world_with_policy;
+use crate::endgame::{eval_endgame_world_with_policy, solve_endgame_cfr};
 use crate::eval::{
     apex_rollout_action, apex_rollout_action_with_policy, best_discard_11_top_k,
     should_knock_rollout, ApexWeights, ContKnockPolicy, MatchEquity,
@@ -81,6 +81,7 @@ pub struct SearchConfig {
     pub use_neural: bool,
     pub use_cfr: bool,
     pub use_endgame: bool,
+    pub use_endgame_cfr: bool,
     /// Blend weight on `ApexValueNet` Public-Belief evaluation for non-knock plans (`0.0..0.5`).
     pub neural_value_blend: f64,
     /// Geometric Radon-Nikodym tilt exponent aligning sampled world deadwood to `BeliefNet`.
@@ -117,6 +118,7 @@ impl SearchConfig {
             use_neural: true,
             use_cfr: false,     // Audit #4: drop inert/noisy regime CFR+
             use_endgame: true,
+            use_endgame_cfr: true,
             neural_value_blend: 0.45,
             rn_exponent: 0.45,  // Post-merge global RN alignment preserving exact dw=1..10 tail!
             belief_net_override: None,
@@ -147,6 +149,7 @@ impl SearchConfig {
             use_neural: true,
             use_cfr: false,
             use_endgame: true,
+            use_endgame_cfr: true,
             neural_value_blend: 0.45,
             rn_exponent: 0.45,
             belief_net_override: None,
@@ -176,6 +179,7 @@ impl SearchConfig {
             use_neural: true,
             use_cfr: false,
             use_endgame: true,
+            use_endgame_cfr: true,
             neural_value_blend: 0.45,
             rn_exponent: 0.45,
             belief_net_override: None,
@@ -205,6 +209,7 @@ impl SearchConfig {
             use_neural: true,
             use_cfr: false,
             use_endgame: true,
+            use_endgame_cfr: true,
             neural_value_blend: 0.45,
             rn_exponent: 0.45,
             belief_net_override: None,
@@ -234,6 +239,7 @@ impl SearchConfig {
             use_neural: true,
             use_cfr: false,
             use_endgame: true,
+            use_endgame_cfr: true,
             neural_value_blend: 0.45,
             rn_exponent: 0.45,
             belief_net_override: None,
@@ -263,6 +269,7 @@ impl SearchConfig {
             use_neural: true,
             use_cfr: false,
             use_endgame: true,
+            use_endgame_cfr: true,
             neural_value_blend: 0.45,
             rn_exponent: 0.45,
             belief_net_override: None,
@@ -273,6 +280,24 @@ impl SearchConfig {
             two_tower_override: None,
             two_tower_blend: 0.45,
             weights: ApexWeights::default(),
+        }
+    }
+
+    /// Browser WASM multi-worker pool config scaling world depth with active Web Workers.
+    pub fn wasm_live_pool(num_workers: usize) -> Self {
+        let n = num_workers.clamp(1, 8);
+        if n <= 1 {
+            return Self::wasm_live();
+        }
+        Self {
+            stage1_worlds: (280 * n).min(2400),
+            stage2_worlds: (920 * n).min(8000),
+            extra_batch_worlds: (560 * n).min(5600),
+            max_extra_batches: if n >= 4 { 3 } else { 2 },
+            keep_top: if n >= 4 { 5 } else { 4 },
+            clear_z: if n >= 4 { 2.45 } else { 2.15 },
+            threads: n,
+            ..Self::wasm_live()
         }
     }
 
@@ -292,6 +317,7 @@ impl SearchConfig {
             use_neural: true,
             use_cfr: false,
             use_endgame: true,
+            use_endgame_cfr: true,
             neural_value_blend: 0.45,
             rn_exponent: 0.45,
             belief_net_override: None,
@@ -311,6 +337,7 @@ impl SearchConfig {
             use_neural: false,
             use_cfr: false,
             use_endgame: false,
+            use_endgame_cfr: false,
             neural_value_blend: 0.0,
             two_tower_blend: 0.0,
             rn_exponent: 0.0,
@@ -1191,7 +1218,7 @@ fn eval_plan_on_world(
 }
 
 #[derive(Clone)]
-struct BatchAccum {
+pub struct BatchAccum {
     n_worlds: usize,
     sum_w: f64,
     sum_opp_dw: f64,
@@ -1203,11 +1230,8 @@ struct BatchAccum {
     diff_s1: Vec<f64>,
     diff_s2: Vec<f64>,
     sum_wp2: Vec<f64>,
-    /// Per-archetype payoff matrix sums (used if CFR+ is explicitly requested)
     regime_w: [f64; NUM_REGIMES],
     regime_wp: Vec<[f64; NUM_REGIMES]>,
-    /// Audit #6: per-deadwood-bin accumulators for exact post-merge global Radon-Nikodym alignment
-    /// (guarantees 18-thread `grandmaster()` and 1-thread `tournament()` compute identical belief weights!).
     bin_w: [f64; DW_BINS],
     bin_opp_dw: [f64; DW_BINS],
     bin_opp_knock: [f64; DW_BINS],
@@ -1215,13 +1239,199 @@ struct BatchAccum {
     bin_pts: Vec<[f64; DW_BINS]>,
     bin_uc: Vec<[f64; DW_BINS]>,
     bin_gin: Vec<[f64; DW_BINS]>,
-    /// Phase 4C world-conditional `TwoTowerValueNet` per-bin sums for zero-bias relative fusion!
     bin_tt_w: Vec<[f64; DW_BINS]>,
     bin_tt_wp: Vec<[f64; DW_BINS]>,
     bin_tt_pts: Vec<[f64; DW_BINS]>,
 }
 
+const BATCH_ACCUM_MAGIC: &[u8; 4] = b"GBA1";
+const MAX_ACCUM_PLANS: usize = 64;
+
 impl BatchAccum {
+    /// Serializes this accumulator to exact little-endian IEEE-754 bytes for Web Worker transfer.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let m = self.sum_wp.len();
+        let cap = 12 + (3 + NUM_REGIMES + 3 * DW_BINS + m * (7 + NUM_REGIMES + 7 * DW_BINS)) * 8;
+        let mut out = Vec::with_capacity(cap);
+        out.extend_from_slice(BATCH_ACCUM_MAGIC);
+        out.extend_from_slice(&(m as u32).to_le_bytes());
+        out.extend_from_slice(&(self.n_worlds as u32).to_le_bytes());
+        let push_f64 = |buf: &mut Vec<u8>, v: f64| buf.extend_from_slice(&v.to_le_bytes());
+        push_f64(&mut out, self.sum_w);
+        push_f64(&mut out, self.sum_opp_dw);
+        push_f64(&mut out, self.sum_opp_knock);
+        for &v in &self.regime_w {
+            push_f64(&mut out, v);
+        }
+        for &v in &self.bin_w {
+            push_f64(&mut out, v);
+        }
+        for &v in &self.bin_opp_dw {
+            push_f64(&mut out, v);
+        }
+        for &v in &self.bin_opp_knock {
+            push_f64(&mut out, v);
+        }
+        for i in 0..m {
+            push_f64(&mut out, self.sum_wp[i]);
+            push_f64(&mut out, self.sum_pts[i]);
+            push_f64(&mut out, self.sum_uc[i]);
+            push_f64(&mut out, self.sum_gin[i]);
+            push_f64(&mut out, self.diff_s1[i]);
+            push_f64(&mut out, self.diff_s2[i]);
+            push_f64(&mut out, self.sum_wp2[i]);
+            for &v in &self.regime_wp[i] {
+                push_f64(&mut out, v);
+            }
+            for &v in &self.bin_wp[i] {
+                push_f64(&mut out, v);
+            }
+            for &v in &self.bin_pts[i] {
+                push_f64(&mut out, v);
+            }
+            for &v in &self.bin_uc[i] {
+                push_f64(&mut out, v);
+            }
+            for &v in &self.bin_gin[i] {
+                push_f64(&mut out, v);
+            }
+            for &v in &self.bin_tt_w[i] {
+                push_f64(&mut out, v);
+            }
+            for &v in &self.bin_tt_wp[i] {
+                push_f64(&mut out, v);
+            }
+            for &v in &self.bin_tt_pts[i] {
+                push_f64(&mut out, v);
+            }
+        }
+        out
+    }
+
+    /// Decodes a binary `BatchAccum` payload with strict bounds validation.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() < 12 {
+            return Err("BatchAccum too short".to_string());
+        }
+        if &bytes[0..4] != BATCH_ACCUM_MAGIC {
+            return Err("bad BatchAccum magic".to_string());
+        }
+        let m = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+        let n_worlds = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+        if m == 0 || m > MAX_ACCUM_PLANS {
+            return Err(format!("invalid BatchAccum plan count {}", m));
+        }
+        let expected = 12
+            + (3 + NUM_REGIMES + 3 * DW_BINS + m * (7 + NUM_REGIMES + 7 * DW_BINS)) * 8;
+        if bytes.len() != expected {
+            return Err(format!(
+                "BatchAccum byte length mismatch: got {}, expected {}",
+                bytes.len(),
+                expected
+            ));
+        }
+
+        let mut pos = 12usize;
+        let mut read_f64 = || -> f64 {
+            let v = f64::from_le_bytes([
+                bytes[pos],
+                bytes[pos + 1],
+                bytes[pos + 2],
+                bytes[pos + 3],
+                bytes[pos + 4],
+                bytes[pos + 5],
+                bytes[pos + 6],
+                bytes[pos + 7],
+            ]);
+            pos += 8;
+            v
+        };
+
+        let mut acc = BatchAccum::new(m);
+        acc.n_worlds = n_worlds;
+        acc.sum_w = read_f64();
+        acc.sum_opp_dw = read_f64();
+        acc.sum_opp_knock = read_f64();
+        for v in &mut acc.regime_w {
+            *v = read_f64();
+        }
+        for v in &mut acc.bin_w {
+            *v = read_f64();
+        }
+        for v in &mut acc.bin_opp_dw {
+            *v = read_f64();
+        }
+        for v in &mut acc.bin_opp_knock {
+            *v = read_f64();
+        }
+        for i in 0..m {
+            acc.sum_wp[i] = read_f64();
+            acc.sum_pts[i] = read_f64();
+            acc.sum_uc[i] = read_f64();
+            acc.sum_gin[i] = read_f64();
+            acc.diff_s1[i] = read_f64();
+            acc.diff_s2[i] = read_f64();
+            acc.sum_wp2[i] = read_f64();
+            for v in &mut acc.regime_wp[i] {
+                *v = read_f64();
+            }
+            for v in &mut acc.bin_wp[i] {
+                *v = read_f64();
+            }
+            for v in &mut acc.bin_pts[i] {
+                *v = read_f64();
+            }
+            for v in &mut acc.bin_uc[i] {
+                *v = read_f64();
+            }
+            for v in &mut acc.bin_gin[i] {
+                *v = read_f64();
+            }
+            for v in &mut acc.bin_tt_w[i] {
+                *v = read_f64();
+            }
+            for v in &mut acc.bin_tt_wp[i] {
+                *v = read_f64();
+            }
+            for v in &mut acc.bin_tt_pts[i] {
+                *v = read_f64();
+            }
+        }
+        Ok(acc)
+    }
+
+    /// Decodes a length-prefixed sequence `[len: u32][chunk_bytes]...` and merges all chunks.
+    pub fn merge_length_prefixed(blob: &[u8]) -> Result<Self, String> {
+        let mut pos = 0usize;
+        let mut merged: Option<BatchAccum> = None;
+        while pos < blob.len() {
+            if pos + 4 > blob.len() {
+                return Err("truncated chunk length prefix".to_string());
+            }
+            let len = u32::from_le_bytes([
+                blob[pos],
+                blob[pos + 1],
+                blob[pos + 2],
+                blob[pos + 3],
+            ]) as usize;
+            pos += 4;
+            if pos + len > blob.len() {
+                return Err("truncated chunk payload".to_string());
+            }
+            let chunk = BatchAccum::from_bytes(&blob[pos..pos + len])?;
+            pos += len;
+            match merged {
+                None => merged = Some(chunk),
+                Some(ref mut acc) => {
+                    if acc.sum_wp.len() != chunk.sum_wp.len() {
+                        return Err("chunk plan count mismatch".to_string());
+                    }
+                    acc.merge(&chunk);
+                }
+            }
+        }
+        merged.ok_or_else(|| "empty BatchAccum blob".to_string())
+    }
     fn new(m: usize) -> Self {
         Self {
             n_worlds: 0,
@@ -1479,6 +1689,134 @@ fn eval_plan_on_world_tt(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
+fn eval_batch_chunk_single_thread(
+    v: &PlayerView,
+    info: &PublicInfo,
+    cands: &[PlanPrepared],
+    count: usize,
+    start_w_idx: usize,
+    seed: u64,
+    stratify_stock: bool,
+    legal_knock: u8,
+    pile_mask: u64,
+    use_tt: bool,
+    two_tower: Option<&TwoTowerValueNet>,
+    eq_lut: Option<&[f64; PTS_BINS]>,
+    cfg: &SearchConfig,
+    eq: &MatchEquity,
+) -> BatchAccum {
+    let m = cands.len();
+    let mut rng = Rng::from_seed(seed);
+    let mut acc = BatchAccum::new(m);
+
+    let worlds = sample_worlds_mcmc(info, count, start_w_idx, stratify_stock, &mut rng);
+
+    let encoded_worlds: Vec<EncodedWorld> = if use_tt {
+        let tt = two_tower.expect("use_tt implies two_tower is Some");
+        let mut w_feats = vec![0.0f32; worlds.len() * WORLD_IN];
+        let mut w_meta = Vec::with_capacity(worlds.len());
+        let mut wbuf = [0.0f32; WORLD_IN];
+        for (wi, w) in worlds.iter().enumerate() {
+            let dw = extract_world_features(
+                w.opp_mask,
+                pile_mask,
+                info.known_opp_mask,
+                info.opp_disc_mask,
+                info.opp_takes,
+                info.stage,
+                v.stock_count,
+                v.knock_limit,
+                &mut wbuf,
+            );
+            w_feats[wi * WORLD_IN..(wi + 1) * WORLD_IN].copy_from_slice(&wbuf);
+            w_meta.push((w.opp_mask, dw));
+        }
+        tt.encode_worlds(&w_feats, &w_meta)
+    } else {
+        Vec::new()
+    };
+
+    for (wi, world) in worlds.iter().enumerate() {
+        let ew_opt = if use_tt { Some(&encoded_worlds[wi]) } else { None };
+        let ww = world.weight;
+        let reg = world.archetype as usize;
+        let dbin = dw_to_bin(world.opp_dw);
+        acc.n_worlds += 1;
+        acc.sum_w += ww;
+        acc.regime_w[reg] += ww;
+        acc.sum_opp_dw += ww * (world.opp_dw as f64);
+        acc.bin_w[dbin] += ww;
+        acc.bin_opp_dw[dbin] += ww * (world.opp_dw as f64);
+        if world.opp_dw <= legal_knock {
+            acc.sum_opp_knock += ww;
+            acc.bin_opp_knock[dbin] += ww;
+        }
+
+        let (wp0, pts0, uc0, gin0, tt0) = eval_plan_on_world_tt(
+            v,
+            info,
+            &cands[0],
+            world,
+            ew_opt,
+            two_tower,
+            eq_lut,
+            cfg,
+            eq,
+        );
+        let obj0 = plan_objective(wp0, pts0, cfg.match_equity);
+        acc.sum_wp[0] += ww * wp0;
+        acc.sum_pts[0] += ww * pts0;
+        acc.sum_wp2[0] += (ww * wp0) * (ww * wp0);
+        acc.regime_wp[0][reg] += ww * wp0;
+        acc.bin_wp[0][dbin] += ww * wp0;
+        acc.bin_pts[0][dbin] += ww * pts0;
+        acc.sum_uc[0] += ww * uc0;
+        acc.bin_uc[0][dbin] += ww * uc0;
+        acc.sum_gin[0] += ww * gin0;
+        acc.bin_gin[0][dbin] += ww * gin0;
+        if let Some((twp, tpts)) = tt0 {
+            acc.bin_tt_w[0][dbin] += ww;
+            acc.bin_tt_wp[0][dbin] += ww * twp;
+            acc.bin_tt_pts[0][dbin] += ww * tpts;
+        }
+
+        for i in 1..m {
+            let (wp, pts, uc, gin, tti) = eval_plan_on_world_tt(
+                v,
+                info,
+                &cands[i],
+                world,
+                ew_opt,
+                two_tower,
+                eq_lut,
+                cfg,
+                eq,
+            );
+            let obj = plan_objective(wp, pts, cfg.match_equity);
+            let d = ww * (obj - obj0);
+            acc.sum_wp[i] += ww * wp;
+            acc.sum_pts[i] += ww * pts;
+            acc.sum_wp2[i] += (ww * wp) * (ww * wp);
+            acc.regime_wp[i][reg] += ww * wp;
+            acc.bin_wp[i][dbin] += ww * wp;
+            acc.bin_pts[i][dbin] += ww * pts;
+            acc.sum_uc[i] += ww * uc;
+            acc.bin_uc[i][dbin] += ww * uc;
+            acc.sum_gin[i] += ww * gin;
+            acc.bin_gin[i][dbin] += ww * gin;
+            if let Some((twp, tpts)) = tti {
+                acc.bin_tt_w[i][dbin] += ww;
+                acc.bin_tt_wp[i][dbin] += ww * twp;
+                acc.bin_tt_pts[i][dbin] += ww * tpts;
+            }
+            acc.diff_s1[i] += d;
+            acc.diff_s2[i] += d * d;
+        }
+    }
+    acc
+}
+
 fn eval_batch(
     v: &PlayerView,
     info: &PublicInfo,
@@ -1572,116 +1910,22 @@ fn eval_batch(
     }
 
     let run_chunk = |count: usize, start_w_idx: usize, seed: u64| -> BatchAccum {
-        let mut rng = Rng::from_seed(seed);
-        let mut acc = BatchAccum::new(m);
-
-        // Audits #1 & #7: Metropolis Swap-Chain MCMC targeting BeliefNet hold_prob + true stock stratification!
-        let worlds = sample_worlds_mcmc(info, count, start_w_idx, stratify_stock, &mut rng);
-
-        // Phase 4C: Batch-encode ALL opponent worlds in this chunk ONCE via WorldTower AMX/SIMD GEMM!
-        let encoded_worlds: Vec<EncodedWorld> = if use_tt {
-            let tt = two_tower.unwrap();
-            let mut w_feats = vec![0.0f32; worlds.len() * WORLD_IN];
-            let mut w_meta = Vec::with_capacity(worlds.len());
-            let mut wbuf = [0.0f32; WORLD_IN];
-            for (wi, w) in worlds.iter().enumerate() {
-                let dw = extract_world_features(
-                    w.opp_mask,
-                    pile_mask,
-                    info.known_opp_mask,
-                    info.opp_disc_mask,
-                    info.opp_takes,
-                    info.stage,
-                    v.stock_count,
-                    v.knock_limit,
-                    &mut wbuf,
-                );
-                w_feats[wi * WORLD_IN..(wi + 1) * WORLD_IN].copy_from_slice(&wbuf);
-                w_meta.push((w.opp_mask, dw));
-            }
-            tt.encode_worlds(&w_feats, &w_meta)
-        } else {
-            Vec::new()
-        };
-
-        for (wi, world) in worlds.iter().enumerate() {
-            let ew_opt = if use_tt { Some(&encoded_worlds[wi]) } else { None };
-            let ww = world.weight;
-            let reg = world.archetype as usize;
-            let dbin = dw_to_bin(world.opp_dw);
-            acc.n_worlds += 1;
-            acc.sum_w += ww;
-            acc.regime_w[reg] += ww;
-            acc.sum_opp_dw += ww * (world.opp_dw as f64);
-            acc.bin_w[dbin] += ww;
-            acc.bin_opp_dw[dbin] += ww * (world.opp_dw as f64);
-            if world.opp_dw <= legal_knock {
-                acc.sum_opp_knock += ww;
-                acc.bin_opp_knock[dbin] += ww;
-            }
-
-            let (wp0, pts0, uc0, gin0, tt0) = eval_plan_on_world_tt(
-                v,
-                info,
-                &cands[0],
-                world,
-                ew_opt,
-                two_tower,
-                eq_lut.as_ref(),
-                cfg,
-                eq,
-            );
-            let obj0 = plan_objective(wp0, pts0, cfg.match_equity);
-            acc.sum_wp[0] += ww * wp0;
-            acc.sum_pts[0] += ww * pts0;
-            acc.sum_wp2[0] += (ww * wp0) * (ww * wp0);
-            acc.regime_wp[0][reg] += ww * wp0;
-            acc.bin_wp[0][dbin] += ww * wp0;
-            acc.bin_pts[0][dbin] += ww * pts0;
-            acc.sum_uc[0] += ww * uc0;
-            acc.bin_uc[0][dbin] += ww * uc0;
-            acc.sum_gin[0] += ww * gin0;
-            acc.bin_gin[0][dbin] += ww * gin0;
-            if let Some((twp, tpts)) = tt0 {
-                acc.bin_tt_w[0][dbin] += ww;
-                acc.bin_tt_wp[0][dbin] += ww * twp;
-                acc.bin_tt_pts[0][dbin] += ww * tpts;
-            }
-
-            for i in 1..m {
-                let (wp, pts, uc, gin, tti) = eval_plan_on_world_tt(
-                    v,
-                    info,
-                    &cands[i],
-                    world,
-                    ew_opt,
-                    two_tower,
-                    eq_lut.as_ref(),
-                    cfg,
-                    eq,
-                );
-                let obj = plan_objective(wp, pts, cfg.match_equity);
-                let d = ww * (obj - obj0);
-                acc.sum_wp[i] += ww * wp;
-                acc.sum_pts[i] += ww * pts;
-                acc.sum_wp2[i] += (ww * wp) * (ww * wp);
-                acc.regime_wp[i][reg] += ww * wp;
-                acc.bin_wp[i][dbin] += ww * wp;
-                acc.bin_pts[i][dbin] += ww * pts;
-                acc.sum_uc[i] += ww * uc;
-                acc.bin_uc[i][dbin] += ww * uc;
-                acc.sum_gin[i] += ww * gin;
-                acc.bin_gin[i][dbin] += ww * gin;
-                if let Some((twp, tpts)) = tti {
-                    acc.bin_tt_w[i][dbin] += ww;
-                    acc.bin_tt_wp[i][dbin] += ww * twp;
-                    acc.bin_tt_pts[i][dbin] += ww * tpts;
-                }
-                acc.diff_s1[i] += d;
-                acc.diff_s2[i] += d * d;
-            }
-        }
-        acc
+        eval_batch_chunk_single_thread(
+            v,
+            info,
+            cands,
+            count,
+            start_w_idx,
+            seed,
+            stratify_stock,
+            legal_knock,
+            pile_mask,
+            use_tt,
+            two_tower,
+            eq_lut.as_ref(),
+            cfg,
+            eq,
+        )
     };
 
     if num_threads <= 1 {
@@ -1917,6 +2161,20 @@ pub fn search_best_move(
     } else {
         PublicInfo::derive_with_nets(v, profile, &belief_nets)
     };
+    if cfg.use_endgame && cfg.use_endgame_cfr && v.stock_count <= 6 {
+        if let Some(mut res) = solve_endgame_cfr(
+            v,
+            &info,
+            profile,
+            seq_belief_net.as_deref(),
+            cfg,
+            seed,
+        ) {
+            res.elapsed_ms = t0.elapsed_ms();
+            res.neural_active = neural_active;
+            return res;
+        }
+    }
     let mut total_worlds = 0usize;
 
     // Prepare ALL candidate plans ONCE using batched AMX TwoTowerValueNet (or legacy ApexValueNet) inference!
@@ -2211,5 +2469,712 @@ pub fn search_best_move(
         cfr_entropy,
         neural_active,
         endgame_active,
+    }
+}
+
+/// Outcome of preparing a distributed multi-worker search (e.g. browser Web Worker pool).
+pub enum DistributedPrepareOutcome {
+    Immediate(SearchResult),
+    Session(Box<PreparedSearchSession>),
+}
+
+/// Reusable prepared search context cached per worker across Stage 1, Stage 2, and adaptive batches.
+pub struct PreparedSearchSession {
+    v: PlayerView,
+    profile: MatchOpponentProfile,
+    cfg: SearchConfig,
+    seed: u64,
+    info: PublicInfo,
+    all_prepped: Vec<PlanPrepared>,
+    selected_indices: Vec<usize>,
+    two_tower: Option<Arc<TwoTowerValueNet>>,
+    eff_value_blend: f64,
+    neural_active: bool,
+    endgame_active: bool,
+    needs_stage1: bool,
+    pile_mask: u64,
+    stage2_accum: Option<BatchAccum>,
+    total_worlds: usize,
+}
+
+impl PreparedSearchSession {
+    pub fn needs_stage1(&self) -> bool {
+        self.needs_stage1
+    }
+
+    pub fn config(&self) -> &SearchConfig {
+        &self.cfg
+    }
+
+    /// Evaluates one disjoint chunk of worlds (`count`, `start_w_idx`, `chunk_seed`) on a single worker.
+    pub fn eval_chunk(
+        &self,
+        plan_indices: Option<&[usize]>,
+        count: usize,
+        start_w_idx: usize,
+        chunk_seed: u64,
+    ) -> Result<BatchAccum, String> {
+        let subset: Vec<PlanPrepared>;
+        let cands: &[PlanPrepared] = match plan_indices {
+            None => &self.all_prepped,
+            Some(idxs) => {
+                if idxs.is_empty() {
+                    return Err("empty plan_indices for chunk".to_string());
+                }
+                let mut v = Vec::with_capacity(idxs.len());
+                for &i in idxs {
+                    let p = self
+                        .all_prepped
+                        .get(i)
+                        .ok_or_else(|| format!("plan index {} out of bounds", i))?;
+                    v.push(p.clone());
+                }
+                subset = v;
+                &subset
+            }
+        };
+        let eq = MatchEquity::global();
+        let stratify_stock =
+            matches!(self.v.phase, Phase::Draw | Phase::First) || self.v.stock_count <= 6;
+        let legal_knock = self.v.knock_limit.min(10);
+        let use_tt =
+            self.two_tower.is_some() && self.cfg.two_tower_blend > 0.0 && self.v.stock_count > 6;
+        let eq_lut = if use_tt {
+            Some(build_match_equity_lut(
+                self.v.score[0],
+                self.v.score[1],
+                self.v.target_score,
+                self.v.dealer,
+                self.v.me,
+                eq,
+            ))
+        } else {
+            None
+        };
+        Ok(eval_batch_chunk_single_thread(
+            &self.v,
+            &self.info,
+            cands,
+            count,
+            start_w_idx,
+            chunk_seed,
+            stratify_stock,
+            legal_knock,
+            self.pile_mask,
+            use_tt,
+            self.two_tower.as_deref(),
+            eq_lut.as_ref(),
+            &self.cfg,
+            eq,
+        ))
+    }
+
+    /// Selects Stage 2 candidate indices from the merged Stage 1 accumulator (exact RN parity).
+    pub fn select_stage1(&mut self, merged_s1: &BatchAccum) -> Result<Vec<usize>, String> {
+        if merged_s1.sum_wp.len() != self.all_prepped.len() {
+            return Err("Stage 1 plan count mismatch".to_string());
+        }
+        self.total_worlds += merged_s1.n_worlds;
+        let legal_knock = self.v.knock_limit.min(10);
+        let is_draw_phase = matches!(self.v.phase, Phase::Draw | Phase::First);
+
+        let (mut s1_wp, mut s1_pts, _, _, _, _) = merged_s1.resolve_global_means(
+            &self.info,
+            &self.all_prepped,
+            self.cfg.use_neural,
+            self.cfg.rn_exponent,
+            self.cfg.two_tower_blend,
+            legal_knock,
+        );
+        if self.cfg.use_neural && self.eff_value_blend > 0.0 {
+            apply_relative_neural_fusion(
+                &self.all_prepped,
+                &mut s1_wp,
+                &mut s1_pts,
+                self.eff_value_blend,
+            );
+        }
+
+        let mut scored: Vec<(usize, f64)> = (0..self.all_prepped.len())
+            .map(|i| (i, plan_objective(s1_wp[i], s1_pts[i], self.cfg.match_equity)))
+            .collect();
+        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+
+        let mut keep_idx: Vec<usize> = Vec::new();
+        if is_draw_phase {
+            let mut alt_kept = 0;
+            for &(i, _) in &scored {
+                if self.all_prepped[i].plan.root_action != Action::Take && alt_kept < 2 {
+                    keep_idx.push(i);
+                    alt_kept += 1;
+                }
+            }
+            if keep_idx.is_empty() {
+                keep_idx.push(0);
+            }
+            let mut take_kept = 0;
+            for &(i, _) in &scored {
+                if self.all_prepped[i].plan.root_action == Action::Take && take_kept < 2 {
+                    keep_idx.push(i);
+                    take_kept += 1;
+                }
+            }
+            let frontrunner = scored[0].0;
+            if let Some(pos) = keep_idx.iter().position(|&x| x == frontrunner) {
+                keep_idx.swap(0, pos);
+            }
+        } else {
+            keep_idx.extend(scored.iter().take(self.cfg.keep_top).map(|&(i, _)| i));
+            if let Some(&(best_k, _)) = scored.iter().find(|&&(i, _)| {
+                matches!(
+                    self.all_prepped[i].plan.root_action,
+                    Action::Disc { knock: true, .. }
+                )
+            }) {
+                if !keep_idx.contains(&best_k) {
+                    keep_idx.push(best_k);
+                }
+            }
+            if let Some(&(best_nk, _)) = scored.iter().find(|&&(i, _)| {
+                matches!(
+                    self.all_prepped[i].plan.root_action,
+                    Action::Disc { knock: false, .. }
+                )
+            }) {
+                if !keep_idx.contains(&best_nk) {
+                    keep_idx.push(best_nk);
+                }
+            }
+        }
+        self.selected_indices = keep_idx.clone();
+        Ok(keep_idx)
+    }
+
+    /// Merges a Stage 2 or adaptive extra batch and reports `(needs_more_batches, total_worlds)`.
+    pub fn merge_stage2(
+        &mut self,
+        merged_batch: BatchAccum,
+        is_initial: bool,
+    ) -> Result<(bool, usize), String> {
+        let expected_m = self.selected_indices.len();
+        if merged_batch.sum_wp.len() != expected_m {
+            return Err(format!(
+                "Stage 2 plan count mismatch: got {}, expected {}",
+                merged_batch.sum_wp.len(),
+                expected_m
+            ));
+        }
+        self.total_worlds += merged_batch.n_worlds;
+        if is_initial || self.stage2_accum.is_none() {
+            self.stage2_accum = Some(merged_batch);
+        } else if let Some(ref mut acc) = self.stage2_accum {
+            acc.merge(&merged_batch);
+        }
+
+        let accum = self.stage2_accum.as_ref().expect("stage2_accum just set");
+        let m = expected_m;
+        if m <= 1
+            || self.cfg.extra_batch_worlds == 0
+            || (self.cfg.use_endgame && self.v.stock_count <= 4)
+        {
+            return Ok((false, self.total_worlds));
+        }
+
+        let sw = accum.sum_w.max(1e-12);
+        let n = accum.n_worlds as f64;
+        let mut best_i = 0usize;
+        let mut best_val = f64::NEG_INFINITY;
+        for i in 0..m {
+            let val = plan_objective(
+                accum.sum_wp[i] / sw,
+                accum.sum_pts[i] / sw,
+                self.cfg.match_equity,
+            );
+            if val > best_val {
+                best_val = val;
+                best_i = i;
+            }
+        }
+        let mut ambiguous = false;
+        for i in 1..m {
+            if self.all_prepped[self.selected_indices[i]].plan.root_action
+                == self.all_prepped[self.selected_indices[0]].plan.root_action
+                && best_i == 0
+            {
+                continue;
+            }
+            let diff_mean = accum.diff_s1[i];
+            let var = (accum.diff_s2[i] - diff_mean * diff_mean / n).max(0.0);
+            let se = var.sqrt();
+            if diff_mean.abs() < self.cfg.clear_z * se {
+                ambiguous = true;
+                break;
+            }
+        }
+        if !ambiguous && best_i != 0 {
+            let mut second_val = f64::NEG_INFINITY;
+            for i in 0..m {
+                if self.all_prepped[self.selected_indices[i]].plan.root_action
+                    == self.all_prepped[self.selected_indices[best_i]].plan.root_action
+                {
+                    continue;
+                }
+                let val = plan_objective(
+                    accum.sum_wp[i] / sw,
+                    accum.sum_pts[i] / sw,
+                    self.cfg.match_equity,
+                );
+                if val > second_val {
+                    second_val = val;
+                }
+            }
+            if second_val > f64::NEG_INFINITY {
+                let gap = (best_val - second_val).abs();
+                let approx_se = (if self.cfg.match_equity { 0.25 } else { 20.0 }) / n.sqrt();
+                if gap < self.cfg.clear_z * approx_se {
+                    ambiguous = true;
+                }
+            }
+        }
+        Ok((ambiguous, self.total_worlds))
+    }
+
+    /// Finalizes the merged Stage 2 accumulator into the exact `SearchResult`.
+    pub fn finalize(&self) -> Result<SearchResult, String> {
+        let accum = self
+            .stage2_accum
+            .as_ref()
+            .ok_or_else(|| "cannot finalize before Stage 2 merge".to_string())?;
+        let prepped: Vec<PlanPrepared> = self
+            .selected_indices
+            .iter()
+            .map(|&i| self.all_prepped[i].clone())
+            .collect();
+        let m = prepped.len();
+        let sw = accum.sum_w.max(1e-12);
+        let n = accum.n_worlds.max(1) as f64;
+        let legal_knock = self.v.knock_limit.min(10);
+
+        let (mut fused_wp, mut fused_pts, global_uc, global_gin, opp_est_dw, opp_knock_threat) =
+            accum.resolve_global_means(
+                &self.info,
+                &prepped,
+                self.cfg.use_neural,
+                self.cfg.rn_exponent,
+                self.cfg.two_tower_blend,
+                legal_knock,
+            );
+        if self.cfg.use_neural && self.eff_value_blend > 0.0 {
+            apply_relative_neural_fusion(
+                &prepped,
+                &mut fused_wp,
+                &mut fused_pts,
+                self.eff_value_blend,
+            );
+        }
+
+        let mut payoff_mat = vec![[0.0f64; NUM_REGIMES]; m];
+        for i in 0..m {
+            let raw_overall = accum.sum_wp[i] / sw;
+            let neural_delta = fused_wp[i] - raw_overall;
+            for (r, slot) in payoff_mat[i].iter_mut().enumerate() {
+                if accum.regime_w[r] > 1e-6 {
+                    let rw = accum.regime_w[r];
+                    let reg_mean = accum.regime_wp[i][r] / rw;
+                    let shrink = (rw / (rw + 60.0)).clamp(0.0, 1.0);
+                    *slot = (shrink * reg_mean + (1.0 - shrink) * raw_overall + neural_delta)
+                        .clamp(0.0, 1.0);
+                } else {
+                    *slot = fused_wp[i];
+                }
+            }
+        }
+
+        let mut cfr_rng = Rng::from_seed(self.seed ^ 0xCFA0_1234_5678_9ABCu64);
+        let cfr_sol = if self.cfg.use_cfr && m > 1 && accum.n_worlds >= 2400 {
+            Some(solve_subgame_cfr(
+                &payoff_mat,
+                &self.info.archetype_weights,
+                self.profile.exploit_trust(),
+                48,
+                self.cfg.eval_all_candidates,
+                &mut cfr_rng,
+            ))
+        } else {
+            None
+        };
+
+        let mut raw: Vec<(usize, CandidateEval)> = (0..m)
+            .map(|i| {
+                let wp = fused_wp[i];
+                let pts = fused_pts[i];
+                let var_wp = (accum.sum_wp2[i] - accum.sum_wp[i] * accum.sum_wp[i] / n).max(0.0);
+                let se_wp = var_wp.sqrt() / sw;
+                let is_knock = prepped[i].knock_info.is_some();
+                let cfr_p = cfr_sol.as_ref().map(|s| s.strategy[i]).unwrap_or(0.0);
+                (
+                    i,
+                    CandidateEval {
+                        action: prepped[i].plan.root_action,
+                        win_prob: wp,
+                        expected_pts: pts,
+                        se_win_prob: se_wp,
+                        undercut_prob: if is_knock { Some(global_uc[i]) } else { None },
+                        gin_prob: global_gin[i],
+                        cfr_prob: cfr_p,
+                        worlds: accum.n_worlds,
+                    },
+                )
+            })
+            .collect();
+
+        raw.sort_by(|a, b| {
+            let ka = plan_objective(a.1.win_prob, a.1.expected_pts, self.cfg.match_equity);
+            let kb = plan_objective(b.1.win_prob, b.1.expected_pts, self.cfg.match_equity);
+            kb.partial_cmp(&ka).unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        let mut results: Vec<CandidateEval> = Vec::with_capacity(raw.len());
+        for (_, c) in raw {
+            if let Some(existing) = results.iter_mut().find(|r| r.action == c.action) {
+                existing.cfr_prob += c.cfr_prob;
+            } else {
+                results.push(c);
+            }
+        }
+
+        let (best_action, cfr_value, cfr_entropy) = if let Some(ref sol) = cfr_sol {
+            let cfr_act = prepped[sol.chosen_idx].plan.root_action;
+            let top_wp = results[0].win_prob;
+            let cfr_wp = results
+                .iter()
+                .find(|r| r.action == cfr_act)
+                .map(|r| r.win_prob)
+                .unwrap_or(0.0);
+            if !self.cfg.eval_all_candidates && (top_wp - cfr_wp) <= 0.0025 {
+                (cfr_act, sol.subgame_value, sol.entropy)
+            } else {
+                (results[0].action, results[0].win_prob, sol.entropy)
+            }
+        } else {
+            if let Some(r0) = results.first_mut() {
+                r0.cfr_prob = 1.0;
+            }
+            (results[0].action, results[0].win_prob, 0.0)
+        };
+
+        Ok(SearchResult {
+            best_action,
+            candidates: results,
+            total_worlds: self.total_worlds,
+            elapsed_ms: 0,
+            opp_est_dw,
+            opp_knock_threat,
+            cfr_value,
+            cfr_entropy,
+            neural_active: self.neural_active,
+            endgame_active: self.endgame_active,
+        })
+    }
+}
+
+/// Prepares a move for parallel Web Worker execution (or immediately resolves instant shortcuts / Endgame CFR+).
+pub fn prepare_distributed_search(
+    v: PlayerView,
+    profile: MatchOpponentProfile,
+    cfg: SearchConfig,
+    seed: u64,
+) -> DistributedPrepareOutcome {
+    let all_plans = build_plans(&v, cfg.eval_all_candidates);
+    let endgame_active = cfg.use_endgame && v.stock_count <= 6;
+
+    let seq_belief_net = resolve_seq_belief_net(&cfg);
+    let belief_nets = if seq_belief_net.is_some() {
+        Vec::new()
+    } else {
+        resolve_belief_nets(&cfg)
+    };
+    let two_tower_net = resolve_two_tower_net(&cfg);
+    let value_nets = if two_tower_net.is_some() {
+        Vec::new()
+    } else {
+        resolve_value_nets(&cfg)
+    };
+    let neural_active = seq_belief_net.is_some()
+        || !belief_nets.is_empty()
+        || two_tower_net.is_some()
+        || !value_nets.is_empty();
+
+    if all_plans.is_empty() {
+        return DistributedPrepareOutcome::Immediate(SearchResult {
+            best_action: Action::Pass,
+            candidates: vec![],
+            total_worlds: 0,
+            elapsed_ms: 0,
+            opp_est_dw: 0.0,
+            opp_knock_threat: 0.0,
+            cfr_value: 0.5,
+            cfr_entropy: 0.0,
+            neural_active,
+            endgame_active,
+        });
+    }
+
+    if all_plans.len() == 1 && !cfg.eval_all_candidates {
+        let eq_v = MatchEquity::global().win_prob_to_target(
+            v.score[0],
+            v.score[1],
+            v.target_score,
+            v.dealer == v.me,
+        );
+        return DistributedPrepareOutcome::Immediate(SearchResult {
+            best_action: all_plans[0].root_action,
+            candidates: vec![CandidateEval {
+                action: all_plans[0].root_action,
+                win_prob: eq_v,
+                expected_pts: 0.0,
+                se_win_prob: 0.0,
+                undercut_prob: None,
+                gin_prob: 0.0,
+                cfr_prob: 1.0,
+                worlds: 0,
+            }],
+            total_worlds: 0,
+            elapsed_ms: 0,
+            opp_est_dw: 0.0,
+            opp_knock_threat: 0.0,
+            cfr_value: eq_v,
+            cfr_entropy: 0.0,
+            neural_active,
+            endgame_active,
+        });
+    }
+
+    if !cfg.eval_all_candidates {
+        for &p in &all_plans {
+            let is_gin = match (p.root_action, p.followup) {
+                (Action::Disc { c, knock: true }, None) => {
+                    deadwood_mask(v.hand_mask ^ (1u64 << c)) == 0
+                }
+                (Action::Take, Some(Action::Disc { c, knock: true })) => {
+                    deadwood_mask((v.hand_mask | (1u64 << v.top_pile())) ^ (1u64 << c)) == 0
+                }
+                _ => false,
+            };
+            if is_gin {
+                return DistributedPrepareOutcome::Immediate(SearchResult {
+                    best_action: p.root_action,
+                    candidates: vec![CandidateEval {
+                        action: p.root_action,
+                        win_prob: 0.99,
+                        expected_pts: 45.0,
+                        se_win_prob: 0.0,
+                        undercut_prob: Some(0.0),
+                        gin_prob: 1.0,
+                        cfr_prob: 1.0,
+                        worlds: 0,
+                    }],
+                    total_worlds: 0,
+                    elapsed_ms: 0,
+                    opp_est_dw: 0.0,
+                    opp_knock_threat: 0.0,
+                    cfr_value: 0.99,
+                    cfr_entropy: 0.0,
+                    neural_active,
+                    endgame_active,
+                });
+            }
+        }
+    }
+
+    let info = if let Some(ref sbn) = seq_belief_net {
+        PublicInfo::derive_with_seq_net(&v, &profile, sbn)
+    } else {
+        PublicInfo::derive_with_nets(&v, &profile, &belief_nets)
+    };
+    if cfg.use_endgame && cfg.use_endgame_cfr && v.stock_count <= 6 {
+        if let Some(mut res) =
+            solve_endgame_cfr(&v, &info, &profile, seq_belief_net.as_deref(), &cfg, seed)
+        {
+            res.neural_active = neural_active;
+            return DistributedPrepareOutcome::Immediate(res);
+        }
+    }
+
+    let all_prepped = prepare_plans(
+        &v,
+        &info,
+        &profile,
+        &all_plans,
+        &value_nets,
+        two_tower_net.as_deref(),
+        cfg.two_tower_blend,
+        &cfg.weights,
+        cfg.match_equity,
+    );
+
+    let eff_value_blend = if two_tower_net.is_some() && cfg.two_tower_blend > 0.0 && v.stock_count > 6 {
+        0.0
+    } else {
+        cfg.neural_value_blend * (0.45 + 0.55 * (v.knock_limit.min(10) as f64 / 10.0))
+    };
+
+    let is_draw_phase = matches!(v.phase, Phase::Draw | Phase::First);
+    let exact_endgame_one_pass = cfg.use_endgame && v.stock_count <= 4;
+    let skip_s1 = exact_endgame_one_pass
+        || (!is_draw_phase && cfg.eval_all_candidates)
+        || all_prepped.len() <= cfg.keep_top
+        || (cfg.stage1_worlds == 0 && !is_draw_phase);
+
+    let selected_indices = (0..all_prepped.len()).collect();
+    let mut pile_mask = 0u64;
+    for &c in &v.pile {
+        pile_mask |= 1u64 << c;
+    }
+
+    DistributedPrepareOutcome::Session(Box::new(PreparedSearchSession {
+        v,
+        profile,
+        cfg,
+        seed,
+        info,
+        all_prepped,
+        selected_indices,
+        two_tower: two_tower_net,
+        eff_value_blend,
+        neural_active,
+        endgame_active,
+        needs_stage1: !skip_s1,
+        pile_mask,
+        stage2_accum: None,
+        total_worlds: 0,
+    }))
+}
+
+#[cfg(test)]
+mod distributed_tests {
+    use super::*;
+    use crate::game::GameState;
+
+    #[test]
+    fn batch_accum_binary_roundtrip_and_corrupt_rejection() {
+        let mut a = BatchAccum::new(3);
+        a.n_worlds = 42;
+        a.sum_w = 41.5;
+        a.sum_opp_dw = 780.25;
+        a.sum_opp_knock = 6.125;
+        a.regime_w = [12.0, 8.5, 11.0, 10.0];
+        a.bin_w[4] = 5.25;
+        a.sum_wp[1] = 22.75;
+        a.bin_tt_pts[2][7] = -14.5;
+        let bytes = a.to_bytes();
+        let b = BatchAccum::from_bytes(&bytes).expect("valid roundtrip");
+        assert_eq!(b.n_worlds, a.n_worlds);
+        assert_eq!(b.sum_w.to_bits(), a.sum_w.to_bits());
+        assert_eq!(b.sum_wp[1].to_bits(), a.sum_wp[1].to_bits());
+        assert_eq!(b.bin_tt_pts[2][7].to_bits(), a.bin_tt_pts[2][7].to_bits());
+
+        assert!(BatchAccum::from_bytes(&bytes[..bytes.len() - 1]).is_err());
+        let mut bad_magic = bytes.clone();
+        bad_magic[0] = b'X';
+        assert!(BatchAccum::from_bytes(&bad_magic).is_err());
+        assert!(BatchAccum::merge_length_prefixed(&[]).is_err());
+    }
+
+    #[test]
+    fn distributed_multi_worker_search_matches_native_multithreaded_bit_exact() {
+        let mut rng = Rng::from_seed(0x5A1E_0042);
+        let mut g = GameState::deal_random(&mut rng, 1);
+        g.act(Action::Pass).unwrap();
+        g.act(Action::Pass).unwrap();
+        g.act(Action::Stock).unwrap();
+        let v = g.view(g.turn, [35, 42]);
+        let prof = MatchOpponentProfile::default();
+        let mut cfg = SearchConfig::wasm_live_pool(4);
+        cfg.stage1_worlds = 160;
+        cfg.stage2_worlds = 320;
+        cfg.extra_batch_worlds = 160;
+        cfg.max_extra_batches = 2;
+        cfg.threads = 4;
+
+        let seed = 0xCAFE_BABE_1234_5678u64;
+        let native = search_best_move(&v, &prof, &cfg, seed);
+
+        let pack_chunks = |chunks: Vec<Vec<u8>>| -> Vec<u8> {
+            let mut blob = Vec::new();
+            for c in chunks {
+                blob.extend_from_slice(&(c.len() as u32).to_le_bytes());
+                blob.extend_from_slice(&c);
+            }
+            blob
+        };
+
+        let run_parallel_stage = |sess: &PreparedSearchSession,
+                                  plan_idxs: Option<&[usize]>,
+                                  total_n: usize,
+                                  base_seed: u64,
+                                  workers: usize|
+         -> BatchAccum {
+            let base_per = total_n / workers;
+            let rem = total_n % workers;
+            let mut off = 0usize;
+            let mut blobs = Vec::with_capacity(workers);
+            for t in 0..workers {
+                let cnt = base_per + if t < rem { 1 } else { 0 };
+                let tseed = base_seed
+                    ^ ((t as u64).wrapping_mul(0x9e3779b97f4a7c15)).wrapping_add(1337);
+                let acc = sess.eval_chunk(plan_idxs, cnt, off, tseed).unwrap();
+                blobs.push(acc.to_bytes());
+                off += cnt;
+            }
+            BatchAccum::merge_length_prefixed(&pack_chunks(blobs)).unwrap()
+        };
+
+        let dist = match prepare_distributed_search(v.clone(), prof, cfg.clone(), seed) {
+            DistributedPrepareOutcome::Immediate(r) => r,
+            DistributedPrepareOutcome::Session(mut sess) => {
+                let keep = if sess.needs_stage1() {
+                    let s1 = run_parallel_stage(&sess, None, cfg.stage1_worlds, seed, 4);
+                    Some(sess.select_stage1(&s1).unwrap())
+                } else {
+                    None
+                };
+                let s2 = run_parallel_stage(
+                    &sess,
+                    keep.as_deref(),
+                    cfg.stage2_worlds,
+                    seed.wrapping_add(0x517cc1b727220a95),
+                    4,
+                );
+                let (mut amb, _) = sess.merge_stage2(s2, true).unwrap();
+                for extra in 0..cfg.max_extra_batches {
+                    if !amb {
+                        break;
+                    }
+                    let more = run_parallel_stage(
+                        &sess,
+                        keep.as_deref(),
+                        cfg.extra_batch_worlds,
+                        seed.wrapping_add(((extra as u64) + 2).wrapping_mul(0x94d049bb133111eb)),
+                        4,
+                    );
+                    amb = sess.merge_stage2(more, false).unwrap().0;
+                }
+                sess.finalize().unwrap()
+            }
+        };
+
+        assert_eq!(dist.best_action, native.best_action);
+        assert_eq!(dist.total_worlds, native.total_worlds);
+        assert_eq!(dist.candidates.len(), native.candidates.len());
+        assert_eq!(
+            dist.candidates[0].win_prob.to_bits(),
+            native.candidates[0].win_prob.to_bits()
+        );
+        assert_eq!(
+            dist.candidates[0].expected_pts.to_bits(),
+            native.candidates[0].expected_pts.to_bits()
+        );
+        assert_eq!(dist.opp_est_dw.to_bits(), native.opp_est_dw.to_bits());
     }
 }

@@ -314,9 +314,189 @@ fn measure_live_grandmaster_latency() {
         let p95_ms = times[(times.len() * 95 / 100).min(times.len() - 1)];
         let max_ms = *times.last().unwrap();
         let avg_w = worlds.iter().sum::<usize>() as f64 / worlds.len() as f64;
+    println!(
+        "\n[Live Grandmaster Latency ({} moves)] avg={:.1} ms | p95={} ms | max={} ms | avg_worlds={:.0}",
+        times.len(), avg_ms, p95_ms, max_ms, avg_w
+    );
+    }
+}
+
+/// Paired seat-swapped A/B gate pitting Endgame CFR+ (`use_endgame_cfr=true`) against
+/// frozen Tier 4 heuristic endgame (`use_endgame_cfr=false`) on positions reaching `stock <= 6`
+/// AND full hands across Standard and Oklahoma.
+fn run_endgame_cfr_gate(quick: bool) {
+    let n_endgame_pairs = if quick { 400 } else { 1000 };
+    let n_threads = thread::available_parallelism().map(|n| n.get()).unwrap_or(8);
+
+    for (label, oklahoma, target_score) in [
+        ("Standard 100-pt (stock<=6 forked pairs)", false, 100i32),
+        ("Oklahoma 100-pt (stock<=6 forked pairs)", true, 100i32),
+    ] {
+        let t0 = Instant::now();
+        let partials: Vec<(Vec<f64>, usize, usize, usize, usize, Vec<u64>, Vec<u64>)> =
+            thread::scope(|s| {
+                let mut handles = Vec::new();
+                for t in 0..n_threads {
+                    let start = t * n_endgame_pairs / n_threads;
+                    let end = (t + 1) * n_endgame_pairs / n_threads;
+                    handles.push(s.spawn(move || {
+                        let mut rng = Rng::from_seed(
+                            0xE1D6_5000_u64
+                                ^ (if oklahoma { 0x0C1A_0000 } else { 0 })
+                                ^ ((t as u64).wrapping_mul(0x9e3779b97f4a7c15)),
+                        );
+                        let mut cfg_cfr = SearchConfig::wasm_live();
+                        cfg_cfr.use_endgame_cfr = true;
+                        let mut cfg_old = SearchConfig::wasm_live();
+                        cfg_old.use_endgame_cfr = false;
+                        let prof = MatchOpponentProfile::default();
+                        let w = ApexWeights::default();
+
+                        let mut pair_diffs: Vec<f64> = Vec::with_capacity(end - start);
+                        let mut cfr_gins = 0usize;
+                        let mut old_gins = 0usize;
+                        let mut cfr_uc = 0usize;
+                        let mut old_uc = 0usize;
+                        let mut cfr_us: Vec<u64> = Vec::new();
+                        let mut old_us: Vec<u64> = Vec::new();
+
+                        let mut collected = 0usize;
+                        let target_n = end - start;
+                        let mut deal_attempts = 0usize;
+                        while collected < target_n && deal_attempts < target_n * 30 {
+                            deal_attempts += 1;
+                            let dealer = (deal_attempts % 2) as u8;
+                            let mut base = if oklahoma {
+                                GameState::deal_random_oklahoma(&mut rng, dealer)
+                            } else {
+                                GameState::deal_random(&mut rng, dealer)
+                            };
+                            let score = [
+                                rng.gen_range((target_score as usize).saturating_sub(15)) as i32,
+                                rng.gen_range((target_score as usize).saturating_sub(15)) as i32,
+                            ];
+                            // Play both seats with fast balanced policy until stock reaches 6.
+                            let mut guard = 0;
+                            while base.phase != Phase::Over && base.stock.len() > 6 && guard < 120 {
+                                guard += 1;
+                                let v = base.view_with_target(base.turn, score, target_score);
+                                let st = FastState::from_view_and_world(&v, 0, &[]);
+                                let a = apex_rollout_action(
+                                    &st,
+                                    v.score[0],
+                                    v.score[1],
+                                    OppArchetype::BalancedExpert,
+                                    &w,
+                                );
+                                if base.act(a).is_err() {
+                                    break;
+                                }
+                            }
+                            if base.phase == Phase::Over || base.stock.len() > 6 {
+                                continue;
+                            }
+
+                            // Fork exact same stock==6 state into two seat-swapped games:
+                            // Leg 0: CFR = seat 0, Old = seat 1; Leg 1: CFR = seat 1, Old = seat 0.
+                            let mut pair_net = 0.0f64;
+                            let move_seed = rng.next_u64();
+                            for cfr_seat in 0..2u8 {
+                                let mut g = base.clone();
+                                let mut m_guard = 0;
+                                let mut local_rng = Rng::from_seed(move_seed ^ ((cfr_seat as u64) << 32));
+                                while g.phase != Phase::Over && m_guard < 80 {
+                                    m_guard += 1;
+                                    let p = g.turn;
+                                    let v = g.view_with_target(p, score, target_score);
+                                    let is_cfr = p == cfr_seat;
+                                    let mt0 = Instant::now();
+                                    let res = search_best_move(
+                                        &v,
+                                        &prof,
+                                        if is_cfr { &cfg_cfr } else { &cfg_old },
+                                        local_rng.next_u64(),
+                                    );
+                                    let us = mt0.elapsed().as_micros() as u64;
+                                    if is_cfr {
+                                        cfr_us.push(us);
+                                    } else {
+                                        old_us.push(us);
+                                    }
+                                    if g.act(res.best_action).is_err() {
+                                        break;
+                                    }
+                                }
+                                if let Some(r) = g.result {
+                                    if r.kind != ResultKind::Void {
+                                        let signed = if r.winner == cfr_seat {
+                                            r.points as f64
+                                        } else {
+                                            -(r.points as f64)
+                                        };
+                                        pair_net += signed;
+                                        if r.winner == cfr_seat {
+                                            if r.kind == ResultKind::Gin {
+                                                cfr_gins += 1;
+                                            } else if r.kind == ResultKind::Undercut {
+                                                cfr_uc += 1;
+                                            }
+                                        } else if r.kind == ResultKind::Gin {
+                                            old_gins += 1;
+                                        } else if r.kind == ResultKind::Undercut {
+                                            old_uc += 1;
+                                        }
+                                    }
+                                }
+                            }
+                            pair_diffs.push(pair_net * 0.5);
+                            collected += 1;
+                        }
+                        (pair_diffs, cfr_gins, old_gins, cfr_uc, old_uc, cfr_us, old_us)
+                    }));
+                }
+                handles.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+
+        let mut all_diffs = Vec::new();
+        let (mut cg, mut og, mut cu, mut ou) = (0usize, 0usize, 0usize, 0usize);
+        let mut all_cfr_us = Vec::new();
+        let mut all_old_us = Vec::new();
+        for (d, a, b, c, e, cu_v, ou_v) in partials {
+            all_diffs.extend(d);
+            cg += a;
+            og += b;
+            cu += c;
+            ou += e;
+            all_cfr_us.extend(cu_v);
+            all_old_us.extend(ou_v);
+        }
+        let n = all_diffs.len().max(1) as f64;
+        let mean = all_diffs.iter().sum::<f64>() / n;
+        let var = all_diffs.iter().map(|&x| (x - mean) * (x - mean)).sum::<f64>() / (n - 1.0).max(1.0);
+        let se = (var / n).sqrt();
+        let ci95 = 1.96 * se;
+        let z = if se > 1e-9 { mean / se } else { 0.0 };
+        all_cfr_us.sort_unstable();
+        all_old_us.sort_unstable();
+        let cfr_avg_ms = all_cfr_us.iter().sum::<u64>() as f64 / all_cfr_us.len().max(1) as f64 / 1000.0;
+        let cfr_p95_ms = all_cfr_us.get(all_cfr_us.len() * 95 / 100).copied().unwrap_or(0) as f64 / 1000.0;
+        let old_avg_ms = all_old_us.iter().sum::<u64>() as f64 / all_old_us.len().max(1) as f64 / 1000.0;
         println!(
-            "\n[Live Grandmaster Latency ({} moves)] avg={:.1} ms | p95={} ms | max={} ms | avg_worlds={:.0}",
-            times.len(), avg_ms, p95_ms, max_ms, avg_w
+            "\n[Endgame CFR+ Gate] {}\n  Pairs: {} ({} hands) | Net: {:+.2} ± {:.2} pts/hand (95% CI, z = {:+.2}) | [{:.1}s]\n  Gins (CFR:Old): {}:{} | Undercuts Won (CFR:Old): {}:{}\n  Latency (1-thread wasm_live): CFR avg={:.2}ms p95={:.2}ms vs Old avg={:.2}ms",
+            label,
+            all_diffs.len(),
+            all_diffs.len() * 2,
+            mean,
+            ci95,
+            z,
+            t0.elapsed().as_secs_f64(),
+            cg,
+            og,
+            cu,
+            ou,
+            cfr_avg_ms,
+            cfr_p95_ms,
+            old_avg_ms
         );
     }
 }
@@ -326,6 +506,7 @@ fn main() {
     let quick = args.iter().any(|a| a == "--quick");
     let full = args.iter().any(|a| a == "--full");
     let orig_only = args.iter().any(|a| a == "--orig-only");
+    let endgame_gate = args.iter().any(|a| a == "--endgame-gate");
 
     // Auto-load Tier 4 Causal SeqBeliefNet + TwoTowerValueNet (or fallback to Tier 3 ensemble)
     let mut tier4_loaded = false;
@@ -352,6 +533,11 @@ fn main() {
         );
         if !b_nets.is_empty() { set_global_belief_ensemble(b_nets); }
         if !v_nets.is_empty() { set_global_value_ensemble(v_nets); }
+    }
+
+    if endgame_gate {
+        run_endgame_cfr_gate(quick);
+        return;
     }
 
     measure_live_grandmaster_latency();

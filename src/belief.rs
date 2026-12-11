@@ -787,7 +787,7 @@ pub fn align_worlds_to_neural_belief(info: &PublicInfo, worlds: &mut [World], rn
 /// (measured on 500,000 random 10-card deals). Subtracting `LN_Q_PRIOR[b]` in the Metropolis energy
 /// removes the 2,000x-18,000x combinatorial entropy barrier against `dw <= 10` hands so the swap chain
 /// visits the exact undercut tail `dw = 1..10` at true posterior frequency with ~95% ESS!
-const LN_Q_PRIOR: [f64; 12] = [
+pub(crate) const LN_Q_PRIOR: [f64; 12] = [
     -11.5129, // bin 0: dw = 0
     -10.2320, // bin 1: dw = 1..2
     -9.8265,  // bin 2: dw = 3..4
@@ -928,7 +928,7 @@ fn pick_archetype(info: &PublicInfo, rng: &mut Rng) -> OppArchetype {
 /// Computes mild importance-weight adjustment ONLY for archetype survival difference relative to BalancedExpert
 /// (keeps ESS ~90-100% while reflecting live Bayesian opponent knock-style posterior!).
 #[inline]
-fn archetype_survival_weight(info: &PublicInfo, dw: u8, arch: OppArchetype) -> f64 {
+pub(crate) fn archetype_survival_weight(info: &PublicInfo, dw: u8, arch: OppArchetype) -> f64 {
     if info.opp_turns == 0 || dw == 0 || dw > info.knock_limit || arch == OppArchetype::BalancedExpert {
         return 1.0;
     }
@@ -1284,8 +1284,14 @@ pub fn enumerate_worlds_exact(
     let scale = (raw.len() as f64) / w_tot.max(1e-12);
 
     for (idx, &(h_mask, dw, _, st_cards)) in raw.iter().enumerate() {
+        // Analytically marginalize archetype survival weights so exact enumeration has zero RNG weight variance.
+        let surv_w: f64 = OppArchetype::ALL
+            .iter()
+            .enumerate()
+            .map(|(ai, &a)| info.archetype_weights[ai] * archetype_survival_weight(info, dw, a))
+            .sum();
         let arch = pick_archetype(info, rng);
-        let base_w = weights_raw[idx] * scale * archetype_survival_weight(info, dw, arch);
+        let base_w = weights_raw[idx] * scale * surv_w;
         if base_w < 1e-6 {
             continue;
         }

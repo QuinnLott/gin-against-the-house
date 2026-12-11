@@ -29,7 +29,7 @@ touch "$STAGE_DIR/.nojekyll"
 
 echo "[3/3] Pushing static site to gh-pages branch..."
 git -C "$STAGE_DIR" add -A
-git -C "$STAGE_DIR" commit -m "Deploy Tier 4 WASM static site to GitHub Pages" >/dev/null
+git -C "$STAGE_DIR" commit -m "Deploy Tier 4.5 Endgame CFR+ multi-worker WASM static site to GitHub Pages" >/dev/null
 git push --force origin gh-pages
 
 echo "Done! Static bundle pushed to gh-pages."
